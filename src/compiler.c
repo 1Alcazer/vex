@@ -742,17 +742,36 @@ static void compile_primary(Parser *p, uint8_t dst) {
         return;
     }
 
-    /* Rust vec![...] */
+    /* Rust vec![...] and vec![val; count] */
     if (t->kind == TOK_IDENT && t->is_macro && tok_eq(t, "vec")) {
         p->pos++;
         match(p, TOK_LBRACK);
         emit(p, OP_NEW_ARR, dst, 0, 0, 8);
-        while (!check(p, TOK_RBRACK) && !check(p, TOK_EOF) && !p->had_error) {
+        if (!check(p, TOK_RBRACK)) {
             uint8_t elem = alloc_reg(p);
             compile_expr(p, elem);
-            emit(p, OP_ARR_PUSH, dst, elem, 0, 0);
-            p->cur->reg_top--;
-            if (!match(p, TOK_COMMA)) break;
+            if (match(p, TOK_SEMI)) {
+                uint8_t cnt = alloc_reg(p), idx = alloc_reg(p);
+                compile_expr(p, cnt);
+                emit_load_int(p, idx, 0);
+                uint32_t j_chk = emit(p, OP_JMP, 0, 0, 0, 0);
+                uint32_t ltop = p->cur->code_len;
+                emit(p, OP_ARR_PUSH, dst, elem, 0, 0);
+                emit(p, OP_ADDI, idx, idx, 0, 1);
+                patch_jmp(p, j_chk, p->cur->code_len);
+                uint32_t j_back = emit(p, OP_JMP_LT, idx, cnt, 0, 0);
+                patch_jmp(p, j_back, ltop);
+                p->cur->reg_top -= 3;
+            } else {
+                emit(p, OP_ARR_PUSH, dst, elem, 0, 0);
+                p->cur->reg_top--;
+                while (match(p, TOK_COMMA)) {
+                    uint8_t el2 = alloc_reg(p);
+                    compile_expr(p, el2);
+                    emit(p, OP_ARR_PUSH, dst, el2, 0, 0);
+                    p->cur->reg_top--;
+                }
+            }
         }
         match(p, TOK_RBRACK);
         return;
@@ -761,6 +780,40 @@ static void compile_primary(Parser *p, uint8_t dst) {
     /* Math.pi / Math.e / Math.fn / console.log / table.insert */
     if (t->kind == TOK_IDENT || t->kind == TOK_KW_PRINT || t->kind == TOK_KW_PRINTLN) {
         VexTok *id = advance_tok(p);
+        /* C++ std::min / std::max / std::abs / std::sort(v.begin(), v.end()) */
+        if (p->lang == VEX_LANG_CPP && tok_eq(id, "std") && match(p, TOK_COLONCOLON)) {
+            VexTok *mem = advance_tok(p);
+            if (tok_eq(mem, "sort") && match(p, TOK_LPAREN)) {
+                uint8_t base = p->cur->reg_top;
+                uint8_t ar0 = alloc_reg(p);
+                compile_primary(p, ar0);
+                int d = 0;
+                while (!check(p, TOK_EOF)) {
+                    if (check(p, TOK_LPAREN)) d++;
+                    else if (check(p, TOK_RPAREN)) { if (d == 0) break; d--; }
+                    p->pos++;
+                }
+                match(p, TOK_RPAREN);
+                emit(p, OP_CALL_BUILTIN, dst, base, 1, VEX_BI_SORT);
+                p->cur->reg_top = base;
+                return;
+            }
+            int32_t bid = lookup_builtin(mem->start, mem->len);
+            if (bid >= 0 && match(p, TOK_LPAREN)) {
+                uint8_t base = p->cur->reg_top;
+                uint8_t argc = 0;
+                while (!check(p, TOK_RPAREN) && !check(p, TOK_EOF)) {
+                    uint8_t ar = alloc_reg(p);
+                    compile_expr(p, ar);
+                    argc++;
+                    if (!match(p, TOK_COMMA)) break;
+                }
+                match(p, TOK_RPAREN);
+                emit(p, OP_CALL_BUILTIN, dst, base, argc, bid);
+                p->cur->reg_top = base;
+                return;
+            }
+        }
         /* Math.xxx, math.xxx, or np.xxx (numpy-lite) */
         if ((tok_eq(id, "Math") || tok_eq(id, "math") || tok_eq(id, "np") || tok_eq(id, "numpy")) && check(p, TOK_DOT)) {
             p->pos++;
@@ -1455,6 +1508,23 @@ static void compile_assignment_or_expr_stmt(Parser *p) {
             expect_stmt_end(p);
             return;
         }
+        /* Field assignment: obj.field = val */
+        if (nk == TOK_DOT && peek(p, 2)->kind == TOK_IDENT && peek(p, 3)->kind == TOK_ASSIGN) {
+            uint8_t base = p->cur->reg_top;
+            uint8_t obj = alloc_reg(p);
+            compile_primary(p, obj);
+            match(p, TOK_DOT);
+            VexTok *ft = advance_tok(p);
+            match(p, TOK_ASSIGN);
+            uint8_t kr = alloc_reg(p), vr = alloc_reg(p);
+            uint32_t ki = add_str_const(p, ft->start, ft->len);
+            emit(p, OP_LOADK, kr, 0, 0, (int32_t)ki);
+            compile_expr(p, vr);
+            emit(p, OP_SET_IDX, obj, kr, vr, 0);
+            p->cur->reg_top = base;
+            expect_stmt_end(p);
+            return;
+        }
         /* Indexed assignment: arr[i] = val or arr[i] += val */
         if (nk == TOK_LBRACK) {
             uint32_t scan = p->pos + 2;
@@ -1761,7 +1831,7 @@ static void compile_for(Parser *p) {
                 p->pos = step_pos;
                 while (p->pos < step_end && !p->had_error) {
                     if (check(p, TOK_IDENT) && (peek(p, 1)->kind == TOK_ASSIGN || peek(p, 1)->kind == TOK_PLUSEQ || peek(p, 1)->kind == TOK_MINUSEQ)) {
-                        compile_assignment_or_expr_stmt(p);
+    compile_assignment_or_expr_stmt(p);
                     } else {
                         uint8_t tr = alloc_reg(p);
                         compile_expr(p, tr);
@@ -1863,7 +1933,7 @@ static void compile_for(Parser *p) {
             if (check(p, TOK_KW_LET) || check(p, TOK_KW_VAR) || check(p, TOK_KW_CONST) || check(p, TOK_KW_TYPE)) {
                 compile_var_decl(p);
             } else {
-                compile_assignment_or_expr_stmt(p);
+    compile_assignment_or_expr_stmt(p);
             }
         }
         uint32_t cond_ip = p->cur->code_len;
@@ -1896,7 +1966,7 @@ static void compile_for(Parser *p) {
             p->pos = step_pos;
             while (p->pos < step_end && !p->had_error) {
                 if (check(p, TOK_IDENT) && (peek(p, 1)->kind == TOK_ASSIGN || peek(p, 1)->kind == TOK_PLUSEQ || peek(p, 1)->kind == TOK_MINUSEQ)) {
-                    compile_assignment_or_expr_stmt(p);
+    compile_assignment_or_expr_stmt(p);
                 } else {
                     uint8_t tr = alloc_reg(p);
                     compile_expr(p, tr);
@@ -2331,6 +2401,39 @@ static void compile_stmt(Parser *p) {
     /* Standalone block { ... } */
     if (check(p, TOK_LBRACE) && p->lang != VEX_LANG_PY && p->lang != VEX_LANG_LUA) {
         compile_block(p, false);
+        return;
+    }
+
+    /* C++ std::vector<T> v(n, val) or vector<T> v = {1,2,3} */
+    if (p->lang == VEX_LANG_CPP && ((t->kind == TOK_IDENT && tok_eq(t, "std") && peek(p, 1)->kind == TOK_COLONCOLON && tok_eq(peek(p, 2), "vector")) ||
+                                    (t->kind == TOK_IDENT && tok_eq(t, "vector")))) {
+        if (tok_eq(t, "std")) p->pos += 2;
+        p->pos++; /* vector */
+        if (match(p, TOK_LT)) { while (!check(p, TOK_GT) && !check(p, TOK_EOF)) p->pos++; match(p, TOK_GT); }
+        VexTok *vt = advance_tok(p);
+        uint8_t vr = add_local(p, vt->start, vt->len);
+        if (match(p, TOK_LPAREN)) {
+            uint8_t cnt = alloc_reg(p), val = alloc_reg(p), idx = alloc_reg(p);
+            compile_expr(p, cnt);
+            if (match(p, TOK_COMMA)) compile_expr(p, val);
+            else emit_load_int(p, val, 0);
+            match(p, TOK_RPAREN);
+            emit(p, OP_NEW_ARR, vr, 0, 0, 8);
+            emit_load_int(p, idx, 0);
+            uint32_t j_chk = emit(p, OP_JMP, 0, 0, 0, 0);
+            uint32_t ltop = p->cur->code_len;
+            emit(p, OP_ARR_PUSH, vr, val, 0, 0);
+            emit(p, OP_ADDI, idx, idx, 0, 1);
+            patch_jmp(p, j_chk, p->cur->code_len);
+            uint32_t j_back = emit(p, OP_JMP_LT, idx, cnt, 0, 0);
+            patch_jmp(p, j_back, ltop);
+            p->cur->reg_top -= 3;
+        } else if (match(p, TOK_ASSIGN)) {
+            compile_expr(p, vr);
+        } else {
+            emit(p, OP_NEW_ARR, vr, 0, 0, 8);
+        }
+        expect_stmt_end(p);
         return;
     }
 

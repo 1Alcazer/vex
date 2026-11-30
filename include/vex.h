@@ -11,7 +11,7 @@
 extern "C" {
 #endif
 
-#define VEX_VERSION "2.0.0"
+#define VEX_VERSION "3.0.0"
 
 /* Execution & Language Modes */
 typedef enum {

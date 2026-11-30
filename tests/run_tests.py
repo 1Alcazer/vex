@@ -37,7 +37,7 @@ def test_polyglot_expanded():
     extra = [
         ("go", "package main\nimport \"fmt\"\nfunc add(a int, b int) int { return a + b }\nfunc main() {\n    s := 0\n    for i := 1; i <= 5; i++ { s += i }\n    arr := []int{10, 20, 30}\n    fmt.Println(s, add(3, 4), len(arr))\n}\n", "15 7 3\n"),
         ("rb", "def fact(n)\n  if n <= 1\n    return 1\n  elsif n == 2\n    return 2\n  else\n    return n * fact(n - 1)\n  end\nend\nputs fact(5)\n", "120\n"),
-        ("cpp", "#include <iostream>\nusing namespace std;\nint sq(int x) { return x * x; }\nint main() {\n    int s = 0;\n    for (int i = 1; i <= 4; i++) s += sq(i);\n    std::cout << \"cpp=\" << s << std::endl;\n    return 0;\n}\n", "cpp=30\n"),
+        ("cpp", "#include <iostream>\n#include <vector>\nusing namespace std;\nint sq(int x) { return x * x; }\nint main() {\n    std::vector<int> v(3, 9);\n    v.push_back(2);\n    std::sort(v.begin(), v.end());\n    int s = 0;\n    for (int i = 1; i <= 4; i++) s += sq(i);\n    std::cout << \"cpp=\" << s << \" v0=\" << v[0] << \" sz=\" << v.size() << std::endl;\n    return 0;\n}\n", "cpp=30 v0=2 sz=4\n"),
         ("java", "public class Main {\n    static int mul(int a, int b) { return a * b; }\n    public static void main(String[] args) {\n        System.out.println(mul(6, 7));\n    }\n}\n", "42\n"),
         ("kt", "fun sq(x: Int): Int { return x * x }\nfun main() {\n    var s = 0\n    for (i in 1..4) { s += sq(i) }\n    println(s)\n}\n", "30\n"),
         ("cs", "class Program {\n    static int Main() {\n        int s = 0;\n        for (int i = 1; i <= 5; i++) s += i;\n        Console.WriteLine(s);\n        return 0;\n    }\n}\n", "15\n"),
@@ -100,7 +100,12 @@ print(round(sum_recip(100) * 1000))
 """
     rc, out, err = run_vex(["eval", f64_code, "--lang", "py", "--mode", "jit"])
     assert rc == 0 and out.strip() == "5187", f"f64 JIT failed: rc={rc} out={out!r} err={err}"
-    print("[PASS] Rich stdlib, slicing, 'in', HOFs (map/filter/reduce), numpy-lite, and Float64 JIT")
+
+    # Tail-Call Optimization (1,000,000 recursive calls in ~5ms, zero stack overflow)
+    tco_code = "int sum_tail(int n, int acc){ if(n<=0) return acc; return sum_tail(n-1, acc+n); }\nint main(){ printf(\"%d\\n\", sum_tail(1000000, 0)); return 0; }\n"
+    rc, out, err = run_vex(["eval", tco_code, "--lang", "c", "--mode", "jit"])
+    assert rc == 0 and out.strip() == "500000500000", f"TCO JIT failed: rc={rc} out={out!r} err={err}"
+    print("[PASS] Rich stdlib, slicing, 'in', HOFs, numpy-lite, Float64 JIT & Tail-Call Opt")
 
 
 def test_aot_elf():

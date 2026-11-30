@@ -971,11 +971,16 @@ static void exec_builtin(VexVM *vm, VexFrame *fr, uint32_t dst, uint32_t bid, ui
         case VEX_BI_MAP:
         case VEX_BI_FILTER:
         case VEX_BI_REDUCE: {
-            if (argc < 2 || rt[arg_base] != VEX_TAG_FUNC || rt[arg_base + 1] != VEX_TAG_ARR) {
+            /* Support both Python map(fn, arr) and JS arr.map(fn) arg order */
+            uint32_t fn_i = arg_base, arr_i = arg_base + 1;
+            if (argc >= 2 && rt[arg_base] == VEX_TAG_ARR && rt[arg_base + 1] == VEX_TAG_FUNC) {
+                arr_i = arg_base; fn_i = arg_base + 1;
+            }
+            if (argc < 2 || rt[fn_i] != VEX_TAG_FUNC || rt[arr_i] != VEX_TAG_ARR) {
                 vm_err(vm, VEX_ERR_TYPE, "map/filter/reduce(fn, arr) bad args"); return;
             }
-            uint32_t fidx = (uint32_t)rv[arg_base];
-            VexArr *arr = (VexArr *)(uintptr_t)rv[arg_base + 1];
+            uint32_t fidx = (uint32_t)rv[fn_i];
+            VexArr *arr = (VexArr *)(uintptr_t)rv[arr_i];
             if (fidx >= vm->prog->func_len) { vm_err(vm, VEX_ERR_RUNTIME, "bad func"); return; }
             VexFunc *fn = &vm->prog->funcs[fidx];
             uint32_t target_depth = vm->frame_count;
