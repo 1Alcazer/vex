@@ -3,11 +3,78 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 static double now_us(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec * 1e6 + (double)ts.tv_nsec * 1e-3;
+}
+
+static bool try_toolchain_fallback(const char *src, size_t len, VexLang lang, VexExecResult *res, bool capture) {
+    const char *tbase = getenv("TMPDIR");
+    if (!tbase || !tbase[0]) tbase = "/data/user/0/com.agy/files/usr/tmp";
+    char tmp_dir[256];
+    snprintf(tmp_dir, sizeof(tmp_dir), "%s/vex_fb_XXXXXX", tbase);
+    if (!mkdtemp(tmp_dir)) {
+        snprintf(tmp_dir, sizeof(tmp_dir), "/tmp/vex_fb_XXXXXX");
+        if (!mkdtemp(tmp_dir)) return false;
+    }
+    char src_path[256], bin_path[256], cmd[640];
+    const char *ext = (lang == VEX_LANG_PY) ? "py" : (lang == VEX_LANG_C) ? "c" :
+                      (lang == VEX_LANG_CPP) ? "cpp" : (lang == VEX_LANG_RUST) ? "rs" :
+                      (lang == VEX_LANG_ZIG) ? "zig" : (lang == VEX_LANG_SH) ? "sh" : NULL;
+    if (!ext) { rmdir(tmp_dir); return false; }
+    snprintf(src_path, sizeof(src_path), "%s/prog.%s", tmp_dir, ext);
+    snprintf(bin_path, sizeof(bin_path), "%s/prog.bin", tmp_dir);
+    FILE *fp = fopen(src_path, "wb");
+    if (!fp) { rmdir(tmp_dir); return false; }
+    fwrite(src, 1, len, fp);
+    fclose(fp);
+
+    const char *tool = NULL;
+    if (lang == VEX_LANG_PY) {
+        snprintf(cmd, sizeof(cmd), "python3 \"%s\"", src_path); tool = "toolchain:python3";
+    } else if (lang == VEX_LANG_SH) {
+        snprintf(cmd, sizeof(cmd), "bash \"%s\"", src_path); tool = "toolchain:bash";
+    } else if (lang == VEX_LANG_C) {
+        snprintf(cmd, sizeof(cmd), "clang -O2 \"%s\" -lm -o \"%s\" && \"%s\"", src_path, bin_path, bin_path); tool = "toolchain:clang";
+    } else if (lang == VEX_LANG_CPP) {
+        snprintf(cmd, sizeof(cmd), "clang++ -O2 \"%s\" -lm -o \"%s\" && \"%s\"", src_path, bin_path, bin_path); tool = "toolchain:clang++";
+    } else if (lang == VEX_LANG_RUST) {
+        snprintf(cmd, sizeof(cmd), "rustc -O \"%s\" -o \"%s\" && \"%s\"", src_path, bin_path, bin_path); tool = "toolchain:rustc";
+    } else if (lang == VEX_LANG_ZIG) {
+        snprintf(cmd, sizeof(cmd), "zig run \"%s\"", src_path); tool = "toolchain:zig";
+    }
+    double t0 = now_us();
+    FILE *pp = popen(cmd, "r");
+    bool ok = false;
+    if (pp) {
+        size_t cap = 1024, olen = 0;
+        char *obuf = capture ? (char *)malloc(cap) : NULL;
+        char chunk[512];
+        size_t nr;
+        while ((nr = fread(chunk, 1, sizeof(chunk), pp)) > 0) {
+            if (capture && obuf) {
+                if (olen + nr + 1 > cap) { cap = (cap + nr) * 2; obuf = (char *)realloc(obuf, cap); }
+                memcpy(obuf + olen, chunk, nr); olen += nr;
+            } else {
+                fwrite(chunk, 1, nr, stdout);
+            }
+        }
+        int st = pclose(pp);
+        if (st == 0) {
+            ok = true;
+            res->status = VEX_OK;
+            res->backend_used = tool;
+            res->exec_us = now_us() - t0;
+            if (capture && obuf) { obuf[olen] = '\0'; res->stdout_str = obuf; res->stdout_len = olen; }
+        } else {
+            free(obuf);
+        }
+    }
+    unlink(src_path); unlink(bin_path); rmdir(tmp_dir);
+    return ok;
 }
 
 void vex_exec(const char *src, size_t len, const VexOptions *opts_in, VexExecResult *res) {
@@ -79,10 +146,13 @@ void vex_exec(const char *src, size_t len, const VexOptions *opts_in, VexExecRes
     VexProgram *prog = NULL;
     if (!vex_compile(&vm.arena, src, len, lang, &prog, res->error_msg, sizeof(res->error_msg))) {
         res->compile_us = now_us() - tc0;
-        res->status = VEX_ERR_COMPILE;
-        res->peak_mem_bytes = vm.arena.peak;
-        res->backend_used = "compiler";
         vex_vm_destroy(&vm);
+        if (opts.allow_fallback && !opts.emit_elf_path &&
+            try_toolchain_fallback(src, len, lang, res, opts.capture_stdout)) {
+            return;
+        }
+        res->status = VEX_ERR_COMPILE;
+        res->backend_used = "compiler";
         return;
     }
     res->compile_us = now_us() - tc0;
@@ -212,4 +282,29 @@ double vex_ffi_verify_code(const char *lang_str, const char *code, const char *t
     VexStatus st = vex_vm_run(vm, prog, &opts);
     vex_jit_free_program(prog);
     return (st == VEX_OK) ? 1.0 : 0.0;
+}
+
+int vex_ffi_verify_math_batch(const char **preds, const char **truths, int n, int order_insensitive, double *out_scores) {
+    if (!preds || !truths || !out_scores || n <= 0) return 0;
+    VexVM *vm = get_tl_vm();
+    int passed = 0;
+    for (int i = 0; i < n; i++) {
+        vex_vm_reset(vm);
+        VexMathVerifyResult r;
+        vex_rlvr_verify_math(&vm->arena, preds[i] ? preds[i] : "", truths[i] ? truths[i] : "", order_insensitive != 0, &r);
+        out_scores[i] = r.score;
+        if (r.equivalent) passed++;
+    }
+    return passed;
+}
+
+int vex_ffi_verify_code_batch(const char *lang_str, const char **codes, const char **tests, int n, uint64_t step_limit, int use_jit, double *out_scores) {
+    if (!codes || !out_scores || n <= 0) return 0;
+    int passed = 0;
+    for (int i = 0; i < n; i++) {
+        double s = vex_ffi_verify_code(lang_str, codes[i], tests ? tests[i] : "", step_limit, use_jit);
+        out_scores[i] = s;
+        if (s > 0.5) passed++;
+    }
+    return passed;
 }

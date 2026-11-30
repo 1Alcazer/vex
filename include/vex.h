@@ -11,7 +11,7 @@
 extern "C" {
 #endif
 
-#define VEX_VERSION "1.0.0"
+#define VEX_VERSION "2.0.0"
 
 /* Execution & Language Modes */
 typedef enum {
@@ -19,8 +19,16 @@ typedef enum {
     VEX_LANG_PY,
     VEX_LANG_JS,
     VEX_LANG_C,
+    VEX_LANG_CPP,
     VEX_LANG_LUA,
     VEX_LANG_RUST,
+    VEX_LANG_GO,
+    VEX_LANG_RUBY,
+    VEX_LANG_JAVA,
+    VEX_LANG_KOTLIN,
+    VEX_LANG_CSHARP,
+    VEX_LANG_ZIG,
+    VEX_LANG_SH,
     VEX_LANG_MATH,
     VEX_LANG_VEX,
     VEX_LANG_COUNT
@@ -135,6 +143,7 @@ typedef struct {
     size_t      jit_size;
     bool        jit_failed;
     bool        is_pure_numeric;
+    bool        returns_f64;
 } VexFunc;
 
 /* Program / Bytecode Module */
@@ -206,6 +215,41 @@ typedef enum {
     VEX_BI_REVERSE,
     VEX_BI_PRINTF,
     VEX_BI_IS_PRIME,
+    /* String & Array & Dict methods */
+    VEX_BI_SPLIT,
+    VEX_BI_JOIN,
+    VEX_BI_STRIP,
+    VEX_BI_UPPER,
+    VEX_BI_LOWER,
+    VEX_BI_FIND,
+    VEX_BI_REPLACE,
+    VEX_BI_STARTSWITH,
+    VEX_BI_ENDSWITH,
+    VEX_BI_SLICE,
+    VEX_BI_CONTAINS,
+    VEX_BI_SORTED,
+    VEX_BI_REVERSED,
+    VEX_BI_ENUMERATE,
+    VEX_BI_ZIP,
+    VEX_BI_ANY,
+    VEX_BI_ALL,
+    VEX_BI_KEYS,
+    VEX_BI_VALUES,
+    /* Higher-order functional */
+    VEX_BI_MAP,
+    VEX_BI_FILTER,
+    VEX_BI_REDUCE,
+    /* Built-in numpy-lite vector/matrix engine */
+    VEX_BI_NP_ZEROS,
+    VEX_BI_NP_ONES,
+    VEX_BI_NP_ARANGE,
+    VEX_BI_NP_LINSPACE,
+    VEX_BI_NP_DOT,
+    VEX_BI_NP_MEAN,
+    VEX_BI_NP_STD,
+    VEX_BI_NP_ARGMAX,
+    VEX_BI_NP_ARGMIN,
+    VEX_BI_NP_MATMUL,
     VEX_BI_COUNT
 } VexBuiltinId;
 
@@ -252,6 +296,7 @@ typedef struct {
     uint64_t step_limit;     /* default 50,000,000 (0 = unlimited) */
     bool     capture_stdout;
     bool     use_asm_vm;
+    bool     allow_fallback; /* optional external toolchain fallback */
     const char *emit_elf_path;
 } VexOptions;
 
@@ -370,6 +415,8 @@ int  vex_rlvr_run_jsonl(FILE *in_fp, FILE *out_fp, int num_threads, uint64_t ste
 /* C ABI exports for Python / FFI RLVR callers */
 double vex_ffi_verify_math(const char *pred, const char *truth, int order_insensitive);
 double vex_ffi_verify_code(const char *lang, const char *code, const char *tests, uint64_t step_limit, int use_jit);
+int    vex_ffi_verify_math_batch(const char **preds, const char **truths, int n, int order_insensitive, double *out_scores);
+int    vex_ffi_verify_code_batch(const char *lang, const char **codes, const char **tests, int n, uint64_t step_limit, int use_jit, double *out_scores);
 
 #ifdef __cplusplus
 }

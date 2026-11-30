@@ -694,6 +694,463 @@ static void exec_builtin(VexVM *vm, VexFrame *fr, uint32_t dst, uint32_t bid, ui
             rv[dst] = i64_is_prime(n) ? 1 : 0; rt[dst] = VEX_TAG_BOOL;
             return;
         }
+        case VEX_BI_SPLIT: {
+            if (argc < 1 || rt[arg_base] != VEX_TAG_STR) { vm_err(vm, VEX_ERR_TYPE, "split() needs string"); return; }
+            VexStr *s = (VexStr *)(uintptr_t)rv[arg_base];
+            const char *sep = (argc >= 2 && rt[arg_base + 1] == VEX_TAG_STR) ? ((VexStr *)(uintptr_t)rv[arg_base + 1])->data : NULL;
+            uint32_t sep_len = (argc >= 2 && rt[arg_base + 1] == VEX_TAG_STR) ? ((VexStr *)(uintptr_t)rv[arg_base + 1])->len : 0;
+            VexArr *arr = vex_arr_new(vm, 8);
+            if (!arr || !s) return;
+            if (!sep) {
+                uint32_t i = 0;
+                while (i < s->len) {
+                    while (i < s->len && (s->data[i] == ' ' || s->data[i] == '\t' || s->data[i] == '\n' || s->data[i] == '\r')) i++;
+                    if (i >= s->len) break;
+                    uint32_t st = i;
+                    while (i < s->len && s->data[i] != ' ' && s->data[i] != '\t' && s->data[i] != '\n' && s->data[i] != '\r') i++;
+                    VexStr *part = vex_str_new(vm, s->data + st, i - st);
+                    vex_arr_push(vm, arr, (uint64_t)(uintptr_t)part, VEX_TAG_STR);
+                }
+            } else if (sep_len == 0) {
+                for (uint32_t i = 0; i < s->len; i++) {
+                    VexStr *part = vex_str_new(vm, s->data + i, 1);
+                    vex_arr_push(vm, arr, (uint64_t)(uintptr_t)part, VEX_TAG_STR);
+                }
+            } else {
+                uint32_t i = 0, st = 0;
+                while (i + sep_len <= s->len) {
+                    if (memcmp(s->data + i, sep, sep_len) == 0) {
+                        VexStr *part = vex_str_new(vm, s->data + st, i - st);
+                        vex_arr_push(vm, arr, (uint64_t)(uintptr_t)part, VEX_TAG_STR);
+                        i += sep_len; st = i;
+                    } else i++;
+                }
+                VexStr *part = vex_str_new(vm, s->data + st, s->len - st);
+                vex_arr_push(vm, arr, (uint64_t)(uintptr_t)part, VEX_TAG_STR);
+            }
+            rv[dst] = (uint64_t)(uintptr_t)arr; rt[dst] = VEX_TAG_ARR;
+            return;
+        }
+        case VEX_BI_JOIN: {
+            if (argc < 2 || rt[arg_base] != VEX_TAG_STR || rt[arg_base + 1] != VEX_TAG_ARR) {
+                vm_err(vm, VEX_ERR_TYPE, "join(sep, arr) bad args"); return;
+            }
+            VexStr *sep = (VexStr *)(uintptr_t)rv[arg_base];
+            VexArr *arr = (VexArr *)(uintptr_t)rv[arg_base + 1];
+            size_t cap = 64, len = 0;
+            char *buf = (char *)vex_arena_alloc(&vm->arena, cap, 1);
+            for (uint32_t i = 0; arr && i < arr->len; i++) {
+                if (i > 0 && sep && sep->len > 0) {
+                    if (len + sep->len + 1 > cap) {
+                        size_t nc = (cap + sep->len) * 2;
+                        char *nb = (char *)vex_arena_alloc(&vm->arena, nc, 1);
+                        memcpy(nb, buf, len); buf = nb; cap = nc;
+                    }
+                    memcpy(buf + len, sep->data, sep->len); len += sep->len;
+                }
+                char tmp[256];
+                vex_val_to_str(vm, arr->vals[i], arr->tags[i], tmp, sizeof(tmp));
+                size_t tl = strlen(tmp);
+                if (len + tl + 1 > cap) {
+                    size_t nc = (cap + tl) * 2;
+                    char *nb = (char *)vex_arena_alloc(&vm->arena, nc, 1);
+                    memcpy(nb, buf, len); buf = nb; cap = nc;
+                }
+                memcpy(buf + len, tmp, tl); len += tl;
+            }
+            VexStr *res = vex_str_new(vm, buf, (uint32_t)len);
+            rv[dst] = (uint64_t)(uintptr_t)res; rt[dst] = VEX_TAG_STR;
+            return;
+        }
+        case VEX_BI_STRIP: {
+            if (argc < 1 || rt[arg_base] != VEX_TAG_STR) { vm_err(vm, VEX_ERR_TYPE, "strip() needs string"); return; }
+            VexStr *s = (VexStr *)(uintptr_t)rv[arg_base];
+            uint32_t a = 0, b = s ? s->len : 0;
+            while (a < b && (s->data[a] == ' ' || s->data[a] == '\t' || s->data[a] == '\n' || s->data[a] == '\r')) a++;
+            while (b > a && (s->data[b - 1] == ' ' || s->data[b - 1] == '\t' || s->data[b - 1] == '\n' || s->data[b - 1] == '\r')) b--;
+            VexStr *res = vex_str_new(vm, s->data + a, b - a);
+            rv[dst] = (uint64_t)(uintptr_t)res; rt[dst] = VEX_TAG_STR;
+            return;
+        }
+        case VEX_BI_UPPER:
+        case VEX_BI_LOWER: {
+            if (argc < 1 || rt[arg_base] != VEX_TAG_STR) { vm_err(vm, VEX_ERR_TYPE, "upper/lower needs string"); return; }
+            VexStr *s = (VexStr *)(uintptr_t)rv[arg_base];
+            VexStr *res = vex_str_new(vm, s->data, s->len);
+            bool up = ((VexBuiltinId)bid == VEX_BI_UPPER);
+            for (uint32_t i = 0; res && i < res->len; i++) {
+                char c = res->data[i];
+                if (up && c >= 'a' && c <= 'z') res->data[i] = (char)(c - 'a' + 'A');
+                else if (!up && c >= 'A' && c <= 'Z') res->data[i] = (char)(c - 'A' + 'a');
+            }
+            if (res) res->hash = hash_bytes(res->data, res->len);
+            rv[dst] = (uint64_t)(uintptr_t)res; rt[dst] = VEX_TAG_STR;
+            return;
+        }
+        case VEX_BI_FIND: {
+            if (argc < 2 || rt[arg_base] != VEX_TAG_STR || rt[arg_base + 1] != VEX_TAG_STR) {
+                rv[dst] = (uint64_t)-1LL; rt[dst] = VEX_TAG_INT; return;
+            }
+            VexStr *s = (VexStr *)(uintptr_t)rv[arg_base];
+            VexStr *sub = (VexStr *)(uintptr_t)rv[arg_base + 1];
+            const char *f = (s && sub) ? strstr(s->data, sub->data) : NULL;
+            rv[dst] = f ? (uint64_t)(int64_t)(f - s->data) : (uint64_t)-1LL;
+            rt[dst] = VEX_TAG_INT;
+            return;
+        }
+        case VEX_BI_REPLACE: {
+            if (argc < 3 || rt[arg_base] != VEX_TAG_STR || rt[arg_base + 1] != VEX_TAG_STR || rt[arg_base + 2] != VEX_TAG_STR) {
+                vm_err(vm, VEX_ERR_TYPE, "replace(s, old, new) bad args"); return;
+            }
+            VexStr *s = (VexStr *)(uintptr_t)rv[arg_base];
+            VexStr *o = (VexStr *)(uintptr_t)rv[arg_base + 1];
+            VexStr *n = (VexStr *)(uintptr_t)rv[arg_base + 2];
+            if (!o || o->len == 0) { rv[dst] = rv[arg_base]; rt[dst] = VEX_TAG_STR; return; }
+            size_t cap = (s->len + 16) * 2, len = 0;
+            char *buf = (char *)vex_arena_alloc(&vm->arena, cap, 1);
+            uint32_t i = 0;
+            while (i < s->len) {
+                if (i + o->len <= s->len && memcmp(s->data + i, o->data, o->len) == 0) {
+                    if (len + n->len + 1 > cap) {
+                        size_t nc = (cap + n->len) * 2;
+                        char *nb = (char *)vex_arena_alloc(&vm->arena, nc, 1);
+                        memcpy(nb, buf, len); buf = nb; cap = nc;
+                    }
+                    memcpy(buf + len, n->data, n->len); len += n->len; i += o->len;
+                } else {
+                    if (len + 2 > cap) {
+                        size_t nc = cap * 2;
+                        char *nb = (char *)vex_arena_alloc(&vm->arena, nc, 1);
+                        memcpy(nb, buf, len); buf = nb; cap = nc;
+                    }
+                    buf[len++] = s->data[i++];
+                }
+            }
+            VexStr *res = vex_str_new(vm, buf, (uint32_t)len);
+            rv[dst] = (uint64_t)(uintptr_t)res; rt[dst] = VEX_TAG_STR;
+            return;
+        }
+        case VEX_BI_STARTSWITH:
+        case VEX_BI_ENDSWITH: {
+            if (argc < 2 || rt[arg_base] != VEX_TAG_STR || rt[arg_base + 1] != VEX_TAG_STR) {
+                rv[dst] = 0; rt[dst] = VEX_TAG_BOOL; return;
+            }
+            VexStr *s = (VexStr *)(uintptr_t)rv[arg_base];
+            VexStr *p = (VexStr *)(uintptr_t)rv[arg_base + 1];
+            bool ok = false;
+            if (s && p && p->len <= s->len) {
+                if ((VexBuiltinId)bid == VEX_BI_STARTSWITH) ok = (memcmp(s->data, p->data, p->len) == 0);
+                else ok = (memcmp(s->data + s->len - p->len, p->data, p->len) == 0);
+            }
+            rv[dst] = ok ? 1 : 0; rt[dst] = VEX_TAG_BOOL;
+            return;
+        }
+        case VEX_BI_SLICE: {
+            if (argc < 1) { rv[dst] = 0; rt[dst] = VEX_TAG_NONE; return; }
+            int64_t n = 0;
+            if (rt[arg_base] == VEX_TAG_ARR) n = ((VexArr *)(uintptr_t)rv[arg_base])->len;
+            else if (rt[arg_base] == VEX_TAG_STR) n = ((VexStr *)(uintptr_t)rv[arg_base])->len;
+            else { vm_err(vm, VEX_ERR_TYPE, "slice unsupported type"); return; }
+            int64_t a = 0, b = n;
+            if (argc >= 2 && rt[arg_base + 1] != VEX_TAG_NONE) as_i64(rv[arg_base + 1], rt[arg_base + 1], &a);
+            if (argc >= 3 && rt[arg_base + 2] != VEX_TAG_NONE) as_i64(rv[arg_base + 2], rt[arg_base + 2], &b);
+            if (a < 0) a += n;
+            if (b < 0) b += n;
+            if (a < 0) a = 0;
+            if (b > n) b = n;
+            if (b < a) b = a;
+            if (rt[arg_base] == VEX_TAG_STR) {
+                VexStr *s = (VexStr *)(uintptr_t)rv[arg_base];
+                VexStr *res = vex_str_new(vm, s->data + a, (uint32_t)(b - a));
+                rv[dst] = (uint64_t)(uintptr_t)res; rt[dst] = VEX_TAG_STR;
+            } else {
+                VexArr *src = (VexArr *)(uintptr_t)rv[arg_base];
+                VexArr *res = vex_arr_new(vm, (uint32_t)(b - a));
+                for (int64_t i = a; i < b; i++) vex_arr_push(vm, res, src->vals[i], src->tags[i]);
+                rv[dst] = (uint64_t)(uintptr_t)res; rt[dst] = VEX_TAG_ARR;
+            }
+            return;
+        }
+        case VEX_BI_CONTAINS: {
+            if (argc < 2) { rv[dst] = 0; rt[dst] = VEX_TAG_BOOL; return; }
+            bool found = false;
+            if (rt[arg_base] == VEX_TAG_ARR) {
+                VexArr *arr = (VexArr *)(uintptr_t)rv[arg_base];
+                for (uint32_t i = 0; arr && i < arr->len; i++) {
+                    if (arr->tags[i] == rt[arg_base + 1] && arr->vals[i] == rv[arg_base + 1]) { found = true; break; }
+                    if (arr->tags[i] == VEX_TAG_STR && rt[arg_base + 1] == VEX_TAG_STR) {
+                        VexStr *sa = (VexStr *)(uintptr_t)arr->vals[i], *sb = (VexStr *)(uintptr_t)rv[arg_base + 1];
+                        if (sa && sb && sa->len == sb->len && memcmp(sa->data, sb->data, sa->len) == 0) { found = true; break; }
+                    }
+                }
+            } else if (rt[arg_base] == VEX_TAG_STR && rt[arg_base + 1] == VEX_TAG_STR) {
+                VexStr *s = (VexStr *)(uintptr_t)rv[arg_base], *sub = (VexStr *)(uintptr_t)rv[arg_base + 1];
+                found = (s && sub && strstr(s->data, sub->data) != NULL);
+            } else if (rt[arg_base] == VEX_TAG_MAP) {
+                uint64_t ov = 0; uint8_t ot = 0;
+                found = vex_map_get((VexMap *)(uintptr_t)rv[arg_base], rv[arg_base + 1], rt[arg_base + 1], &ov, &ot);
+            }
+            rv[dst] = found ? 1 : 0; rt[dst] = VEX_TAG_BOOL;
+            return;
+        }
+        case VEX_BI_SORTED: {
+            if (argc < 1 || rt[arg_base] != VEX_TAG_ARR) { vm_err(vm, VEX_ERR_TYPE, "sorted() needs array"); return; }
+            VexArr *src = (VexArr *)(uintptr_t)rv[arg_base];
+            VexArr *res = vex_arr_new(vm, src->len);
+            for (uint32_t i = 0; i < src->len; i++) vex_arr_push(vm, res, src->vals[i], src->tags[i]);
+            arr_sort_inplace(res);
+            rv[dst] = (uint64_t)(uintptr_t)res; rt[dst] = VEX_TAG_ARR;
+            return;
+        }
+        case VEX_BI_REVERSED: {
+            if (argc < 1 || rt[arg_base] != VEX_TAG_ARR) { vm_err(vm, VEX_ERR_TYPE, "reversed() needs array"); return; }
+            VexArr *src = (VexArr *)(uintptr_t)rv[arg_base];
+            VexArr *res = vex_arr_new(vm, src->len);
+            for (uint32_t i = src->len; i > 0; i--) vex_arr_push(vm, res, src->vals[i - 1], src->tags[i - 1]);
+            rv[dst] = (uint64_t)(uintptr_t)res; rt[dst] = VEX_TAG_ARR;
+            return;
+        }
+        case VEX_BI_ENUMERATE: {
+            if (argc < 1 || rt[arg_base] != VEX_TAG_ARR) { vm_err(vm, VEX_ERR_TYPE, "enumerate() needs array"); return; }
+            VexArr *src = (VexArr *)(uintptr_t)rv[arg_base];
+            VexArr *res = vex_arr_new(vm, src->len);
+            for (uint32_t i = 0; i < src->len; i++) {
+                VexArr *pair = vex_arr_new(vm, 2);
+                vex_arr_push(vm, pair, i, VEX_TAG_INT);
+                vex_arr_push(vm, pair, src->vals[i], src->tags[i]);
+                vex_arr_push(vm, res, (uint64_t)(uintptr_t)pair, VEX_TAG_ARR);
+            }
+            rv[dst] = (uint64_t)(uintptr_t)res; rt[dst] = VEX_TAG_ARR;
+            return;
+        }
+        case VEX_BI_ZIP: {
+            if (argc < 2 || rt[arg_base] != VEX_TAG_ARR || rt[arg_base + 1] != VEX_TAG_ARR) {
+                vm_err(vm, VEX_ERR_TYPE, "zip() needs 2 arrays"); return;
+            }
+            VexArr *a1 = (VexArr *)(uintptr_t)rv[arg_base], *a2 = (VexArr *)(uintptr_t)rv[arg_base + 1];
+            uint32_t n = a1->len < a2->len ? a1->len : a2->len;
+            VexArr *res = vex_arr_new(vm, n);
+            for (uint32_t i = 0; i < n; i++) {
+                VexArr *pair = vex_arr_new(vm, 2);
+                vex_arr_push(vm, pair, a1->vals[i], a1->tags[i]);
+                vex_arr_push(vm, pair, a2->vals[i], a2->tags[i]);
+                vex_arr_push(vm, res, (uint64_t)(uintptr_t)pair, VEX_TAG_ARR);
+            }
+            rv[dst] = (uint64_t)(uintptr_t)res; rt[dst] = VEX_TAG_ARR;
+            return;
+        }
+        case VEX_BI_ANY:
+        case VEX_BI_ALL: {
+            if (argc < 1 || rt[arg_base] != VEX_TAG_ARR) { vm_err(vm, VEX_ERR_TYPE, "any/all needs array"); return; }
+            VexArr *a = (VexArr *)(uintptr_t)rv[arg_base];
+            bool is_all = ((VexBuiltinId)bid == VEX_BI_ALL);
+            bool res = is_all;
+            for (uint32_t i = 0; a && i < a->len; i++) {
+                bool t = vex_is_truthy(a->vals[i], a->tags[i]);
+                if (is_all && !t) { res = false; break; }
+                if (!is_all && t) { res = true; break; }
+            }
+            rv[dst] = res ? 1 : 0; rt[dst] = VEX_TAG_BOOL;
+            return;
+        }
+        case VEX_BI_KEYS:
+        case VEX_BI_VALUES: {
+            if (argc < 1 || rt[arg_base] != VEX_TAG_MAP) { vm_err(vm, VEX_ERR_TYPE, "keys/values needs map"); return; }
+            VexMap *m = (VexMap *)(uintptr_t)rv[arg_base];
+            VexArr *res = vex_arr_new(vm, m->len);
+            bool want_keys = ((VexBuiltinId)bid == VEX_BI_KEYS);
+            for (uint32_t i = 0; i < m->cap; i++) {
+                if (m->entries[i].used) {
+                    if (want_keys) vex_arr_push(vm, res, m->entries[i].key_val, m->entries[i].key_tag);
+                    else vex_arr_push(vm, res, m->entries[i].val, m->entries[i].tag);
+                }
+            }
+            rv[dst] = (uint64_t)(uintptr_t)res; rt[dst] = VEX_TAG_ARR;
+            return;
+        }
+        case VEX_BI_MAP:
+        case VEX_BI_FILTER:
+        case VEX_BI_REDUCE: {
+            if (argc < 2 || rt[arg_base] != VEX_TAG_FUNC || rt[arg_base + 1] != VEX_TAG_ARR) {
+                vm_err(vm, VEX_ERR_TYPE, "map/filter/reduce(fn, arr) bad args"); return;
+            }
+            uint32_t fidx = (uint32_t)rv[arg_base];
+            VexArr *arr = (VexArr *)(uintptr_t)rv[arg_base + 1];
+            if (fidx >= vm->prog->func_len) { vm_err(vm, VEX_ERR_RUNTIME, "bad func"); return; }
+            VexFunc *fn = &vm->prog->funcs[fidx];
+            uint32_t target_depth = vm->frame_count;
+            uint32_t new_base = fr->reg_base + vm->prog->funcs[fr->func_idx].num_regs;
+            if (new_base + fn->num_regs >= VEX_MAX_STACK_REGS) { vm_err(vm, VEX_ERR_RUNTIME, "stack overflow"); return; }
+
+            if ((VexBuiltinId)bid == VEX_BI_REDUCE) {
+                if (!arr || (arr->len == 0 && argc < 3)) { vm_err(vm, VEX_ERR_RUNTIME, "reduce empty array"); return; }
+                uint64_t acc_v = (argc >= 3) ? rv[arg_base + 2] : arr->vals[0];
+                uint8_t  acc_t = (argc >= 3) ? rt[arg_base + 2] : arr->tags[0];
+                uint32_t start_i = (argc >= 3) ? 0 : 1;
+                for (uint32_t i = start_i; i < arr->len && vm->status == VEX_OK; i++) {
+                    for (uint32_t r = 0; r < fn->num_regs; r++) { vm->vals[new_base + r] = 0; vm->tags[new_base + r] = VEX_TAG_NONE; }
+                    vm->vals[new_base] = acc_v; vm->tags[new_base] = acc_t;
+                    if (fn->arity >= 2) { vm->vals[new_base + 1] = arr->vals[i]; vm->tags[new_base + 1] = arr->tags[i]; }
+                    VexFrame *nf = &vm->frames[vm->frame_count++];
+                    nf->func_idx = fidx; nf->ip = fn->code_offset; nf->reg_base = new_base; nf->ret_reg = dst;
+                    while (vm->status == VEX_OK && vm->frame_count > target_depth) {
+                        VexFrame *cf = &vm->frames[vm->frame_count - 1];
+                        VexFunc *cfn = &vm->prog->funcs[cf->func_idx];
+                        if (cf->ip >= cfn->code_offset + cfn->code_len) { vm->frame_count--; continue; }
+                        bool done = false;
+                        if (vex_vm_exec_op(vm, cf, vm->prog->code[cf->ip], &done) != 0) break;
+                        if (done) break;
+                    }
+                    acc_v = rv[dst]; acc_t = rt[dst];
+                }
+                rv[dst] = acc_v; rt[dst] = acc_t;
+                return;
+            }
+
+            VexArr *res = vex_arr_new(vm, arr ? arr->len : 4);
+            bool is_map = ((VexBuiltinId)bid == VEX_BI_MAP);
+            for (uint32_t i = 0; arr && i < arr->len && vm->status == VEX_OK; i++) {
+                for (uint32_t r = 0; r < fn->num_regs; r++) { vm->vals[new_base + r] = 0; vm->tags[new_base + r] = VEX_TAG_NONE; }
+                vm->vals[new_base] = arr->vals[i]; vm->tags[new_base] = arr->tags[i];
+                VexFrame *nf = &vm->frames[vm->frame_count++];
+                nf->func_idx = fidx; nf->ip = fn->code_offset; nf->reg_base = new_base; nf->ret_reg = dst;
+                while (vm->status == VEX_OK && vm->frame_count > target_depth) {
+                    VexFrame *cf = &vm->frames[vm->frame_count - 1];
+                    VexFunc *cfn = &vm->prog->funcs[cf->func_idx];
+                    if (cf->ip >= cfn->code_offset + cfn->code_len) { vm->frame_count--; continue; }
+                    bool done = false;
+                    if (vex_vm_exec_op(vm, cf, vm->prog->code[cf->ip], &done) != 0) break;
+                    if (done) break;
+                }
+                if (is_map) vex_arr_push(vm, res, rv[dst], rt[dst]);
+                else if (vex_is_truthy(rv[dst], rt[dst])) vex_arr_push(vm, res, arr->vals[i], arr->tags[i]);
+            }
+            rv[dst] = (uint64_t)(uintptr_t)res; rt[dst] = VEX_TAG_ARR;
+            return;
+        }
+        case VEX_BI_NP_ZEROS:
+        case VEX_BI_NP_ONES: {
+            int64_t n = 0;
+            if (argc >= 1) as_i64(rv[arg_base], rt[arg_base], &n);
+            if (n < 0) n = 0;
+            VexArr *arr = vex_arr_new(vm, (uint32_t)n);
+            double fill = ((VexBuiltinId)bid == VEX_BI_NP_ONES) ? 1.0 : 0.0;
+            uint64_t fv = vex_f64_to_u64(fill);
+            for (int64_t i = 0; i < n; i++) vex_arr_push(vm, arr, fv, VEX_TAG_FLOAT);
+            rv[dst] = (uint64_t)(uintptr_t)arr; rt[dst] = VEX_TAG_ARR;
+            return;
+        }
+        case VEX_BI_NP_ARANGE: {
+            double start = 0.0, stop = 0.0, step = 1.0;
+            if (argc == 1) as_f64(rv[arg_base], rt[arg_base], &stop);
+            else if (argc >= 2) {
+                as_f64(rv[arg_base], rt[arg_base], &start);
+                as_f64(rv[arg_base + 1], rt[arg_base + 1], &stop);
+                if (argc >= 3) as_f64(rv[arg_base + 2], rt[arg_base + 2], &step);
+            }
+            if (step == 0.0) { vm_err(vm, VEX_ERR_RUNTIME, "arange step 0"); return; }
+            VexArr *arr = vex_arr_new(vm, 16);
+            for (double x = start; (step > 0) ? (x < stop - 1e-12) : (x > stop + 1e-12); x += step) {
+                vex_arr_push(vm, arr, vex_f64_to_u64(x), VEX_TAG_FLOAT);
+            }
+            rv[dst] = (uint64_t)(uintptr_t)arr; rt[dst] = VEX_TAG_ARR;
+            return;
+        }
+        case VEX_BI_NP_LINSPACE: {
+            double start = 0.0, stop = 1.0; int64_t num = 50;
+            if (argc >= 2) {
+                as_f64(rv[arg_base], rt[arg_base], &start);
+                as_f64(rv[arg_base + 1], rt[arg_base + 1], &stop);
+                if (argc >= 3) as_i64(rv[arg_base + 2], rt[arg_base + 2], &num);
+            }
+            VexArr *arr = vex_arr_new(vm, num > 0 ? (uint32_t)num : 4);
+            if (num == 1) vex_arr_push(vm, arr, vex_f64_to_u64(start), VEX_TAG_FLOAT);
+            else if (num > 1) {
+                for (int64_t i = 0; i < num; i++) {
+                    double v = start + (stop - start) * (double)i / (double)(num - 1);
+                    vex_arr_push(vm, arr, vex_f64_to_u64(v), VEX_TAG_FLOAT);
+                }
+            }
+            rv[dst] = (uint64_t)(uintptr_t)arr; rt[dst] = VEX_TAG_ARR;
+            return;
+        }
+        case VEX_BI_NP_DOT: {
+            if (argc < 2 || rt[arg_base] != VEX_TAG_ARR || rt[arg_base + 1] != VEX_TAG_ARR) {
+                vm_err(vm, VEX_ERR_TYPE, "dot() needs 2 arrays"); return;
+            }
+            VexArr *a1 = (VexArr *)(uintptr_t)rv[arg_base], *a2 = (VexArr *)(uintptr_t)rv[arg_base + 1];
+            uint32_t n = a1->len < a2->len ? a1->len : a2->len;
+            double acc = 0.0;
+            for (uint32_t i = 0; i < n; i++) {
+                double x = 0, y = 0;
+                as_f64(a1->vals[i], a1->tags[i], &x);
+                as_f64(a2->vals[i], a2->tags[i], &y);
+                acc += x * y;
+            }
+            rv[dst] = vex_f64_to_u64(acc); rt[dst] = VEX_TAG_FLOAT;
+            return;
+        }
+        case VEX_BI_NP_MEAN:
+        case VEX_BI_NP_STD: {
+            if (argc < 1 || rt[arg_base] != VEX_TAG_ARR) { vm_err(vm, VEX_ERR_TYPE, "mean/std needs array"); return; }
+            VexArr *a = (VexArr *)(uintptr_t)rv[arg_base];
+            if (!a || a->len == 0) { rv[dst] = 0; rt[dst] = VEX_TAG_FLOAT; return; }
+            double sum = 0.0;
+            for (uint32_t i = 0; i < a->len; i++) { double d = 0; as_f64(a->vals[i], a->tags[i], &d); sum += d; }
+            double mean = sum / (double)a->len;
+            if ((VexBuiltinId)bid == VEX_BI_NP_MEAN) {
+                rv[dst] = vex_f64_to_u64(mean); rt[dst] = VEX_TAG_FLOAT; return;
+            }
+            double sq = 0.0;
+            for (uint32_t i = 0; i < a->len; i++) {
+                double d = 0; as_f64(a->vals[i], a->tags[i], &d);
+                double diff = d - mean; sq += diff * diff;
+            }
+            rv[dst] = vex_f64_to_u64(sqrt(sq / (double)a->len)); rt[dst] = VEX_TAG_FLOAT;
+            return;
+        }
+        case VEX_BI_NP_ARGMAX:
+        case VEX_BI_NP_ARGMIN: {
+            if (argc < 1 || rt[arg_base] != VEX_TAG_ARR) { vm_err(vm, VEX_ERR_TYPE, "argmax/argmin needs array"); return; }
+            VexArr *a = (VexArr *)(uintptr_t)rv[arg_base];
+            if (!a || a->len == 0) { rv[dst] = 0; rt[dst] = VEX_TAG_INT; return; }
+            bool is_max = ((VexBuiltinId)bid == VEX_BI_NP_ARGMAX);
+            uint32_t best_i = 0; double best_v = 0;
+            as_f64(a->vals[0], a->tags[0], &best_v);
+            for (uint32_t i = 1; i < a->len; i++) {
+                double v = 0; as_f64(a->vals[i], a->tags[i], &v);
+                if (is_max ? (v > best_v) : (v < best_v)) { best_v = v; best_i = i; }
+            }
+            rv[dst] = best_i; rt[dst] = VEX_TAG_INT;
+            return;
+        }
+        case VEX_BI_NP_MATMUL: {
+            if (argc < 2 || rt[arg_base] != VEX_TAG_ARR || rt[arg_base + 1] != VEX_TAG_ARR) {
+                vm_err(vm, VEX_ERR_TYPE, "matmul() needs 2 2D arrays"); return;
+            }
+            VexArr *A = (VexArr *)(uintptr_t)rv[arg_base], *B = (VexArr *)(uintptr_t)rv[arg_base + 1];
+            uint32_t M = A->len, K = (M > 0 && A->tags[0] == VEX_TAG_ARR) ? ((VexArr *)(uintptr_t)A->vals[0])->len : 0;
+            uint32_t N = (B->len > 0 && B->tags[0] == VEX_TAG_ARR) ? ((VexArr *)(uintptr_t)B->vals[0])->len : 0;
+            VexArr *C = vex_arr_new(vm, M);
+            for (uint32_t i = 0; i < M; i++) {
+                VexArr *Ai = (VexArr *)(uintptr_t)A->vals[i];
+                VexArr *Ci = vex_arr_new(vm, N);
+                for (uint32_t j = 0; j < N; j++) {
+                    double s = 0.0;
+                    for (uint32_t k = 0; k < K && k < B->len; k++) {
+                        VexArr *Bk = (VexArr *)(uintptr_t)B->vals[k];
+                        double x = 0, y = 0;
+                        as_f64(Ai->vals[k], Ai->tags[k], &x);
+                        as_f64(Bk->vals[j], Bk->tags[j], &y);
+                        s += x * y;
+                    }
+                    vex_arr_push(vm, Ci, vex_f64_to_u64(s), VEX_TAG_FLOAT);
+                }
+                vex_arr_push(vm, C, (uint64_t)(uintptr_t)Ci, VEX_TAG_ARR);
+            }
+            rv[dst] = (uint64_t)(uintptr_t)C; rt[dst] = VEX_TAG_ARR;
+            return;
+        }
         default:
             vm_err(vm, VEX_ERR_RUNTIME, "unknown builtin %u", bid);
             return;
@@ -702,13 +1159,13 @@ static void exec_builtin(VexVM *vm, VexFrame *fr, uint32_t dst, uint32_t bid, ui
 
 void vex_vm_init(VexVM *vm, size_t mem_bytes) {
     memset(vm, 0, sizeof(*vm));
-    if (mem_bytes == 0) mem_bytes = 1024 * 1024; /* 1 MB default */
+    if (mem_bytes == 0) mem_bytes = 1024 * 1024;
     vex_arena_init(&vm->arena, mem_bytes);
-    vm->vals = (uint64_t *)calloc(VEX_MAX_STACK_REGS, sizeof(uint64_t));
-    vm->tags = (uint8_t *)calloc(VEX_MAX_STACK_REGS, sizeof(uint8_t));
-    vm->global_vals = (uint64_t *)calloc(VEX_MAX_GLOBALS, sizeof(uint64_t));
+    vm->vals = (uint64_t *)malloc(VEX_MAX_STACK_REGS * sizeof(uint64_t));
+    vm->tags = (uint8_t *)malloc(VEX_MAX_STACK_REGS * sizeof(uint8_t));
+    vm->global_vals = (uint64_t *)malloc(VEX_MAX_GLOBALS * sizeof(uint64_t));
     vm->global_tags = (uint8_t *)calloc(VEX_MAX_GLOBALS, sizeof(uint8_t));
-    vm->frames = (VexFrame *)calloc(VEX_MAX_FRAMES, sizeof(VexFrame));
+    vm->frames = (VexFrame *)malloc(VEX_MAX_FRAMES * sizeof(VexFrame));
     vm->use_asm_vm = true;
 }
 
@@ -1145,7 +1602,7 @@ int32_t vex_vm_exec_op(VexVM *vm, VexFrame *fr, uint64_t insn, bool *out_done) {
                     JitFn8 jfn = (JitFn8)fn->jit_ptr;
                     int64_t res = jfn(args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7]);
                     rv[dst] = (uint64_t)res;
-                    rt[dst] = VEX_TAG_INT;
+                    rt[dst] = fn->returns_f64 ? VEX_TAG_FLOAT : VEX_TAG_INT;
                     fr->ip++;
                     return 0;
                 }

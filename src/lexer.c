@@ -6,15 +6,23 @@
 
 const char *vex_lang_name(VexLang lang) {
     switch (lang) {
-        case VEX_LANG_AUTO: return "auto";
-        case VEX_LANG_PY:   return "py";
-        case VEX_LANG_JS:   return "js";
-        case VEX_LANG_C:    return "c";
-        case VEX_LANG_LUA:  return "lua";
-        case VEX_LANG_RUST: return "rust";
-        case VEX_LANG_MATH: return "math";
-        case VEX_LANG_VEX:  return "vex";
-        default:            return "unknown";
+        case VEX_LANG_AUTO:   return "auto";
+        case VEX_LANG_PY:     return "py";
+        case VEX_LANG_JS:     return "js";
+        case VEX_LANG_C:      return "c";
+        case VEX_LANG_CPP:    return "cpp";
+        case VEX_LANG_LUA:    return "lua";
+        case VEX_LANG_RUST:   return "rust";
+        case VEX_LANG_GO:     return "go";
+        case VEX_LANG_RUBY:   return "ruby";
+        case VEX_LANG_JAVA:   return "java";
+        case VEX_LANG_KOTLIN: return "kotlin";
+        case VEX_LANG_CSHARP: return "cs";
+        case VEX_LANG_ZIG:    return "zig";
+        case VEX_LANG_SH:     return "sh";
+        case VEX_LANG_MATH:   return "math";
+        case VEX_LANG_VEX:    return "vex";
+        default:              return "unknown";
     }
 }
 
@@ -25,20 +33,36 @@ VexLang vex_detect_lang(const char *filename, const char *src, size_t len) {
             if (strcmp(dot, ".py") == 0) return VEX_LANG_PY;
             if (strcmp(dot, ".js") == 0 || strcmp(dot, ".mjs") == 0 || strcmp(dot, ".ts") == 0) return VEX_LANG_JS;
             if (strcmp(dot, ".c") == 0 || strcmp(dot, ".h") == 0) return VEX_LANG_C;
+            if (strcmp(dot, ".cpp") == 0 || strcmp(dot, ".cc") == 0 || strcmp(dot, ".cxx") == 0 || strcmp(dot, ".hpp") == 0) return VEX_LANG_CPP;
             if (strcmp(dot, ".lua") == 0) return VEX_LANG_LUA;
             if (strcmp(dot, ".rs") == 0) return VEX_LANG_RUST;
+            if (strcmp(dot, ".go") == 0) return VEX_LANG_GO;
+            if (strcmp(dot, ".rb") == 0) return VEX_LANG_RUBY;
+            if (strcmp(dot, ".java") == 0) return VEX_LANG_JAVA;
+            if (strcmp(dot, ".kt") == 0 || strcmp(dot, ".kts") == 0) return VEX_LANG_KOTLIN;
+            if (strcmp(dot, ".cs") == 0) return VEX_LANG_CSHARP;
+            if (strcmp(dot, ".zig") == 0) return VEX_LANG_ZIG;
+            if (strcmp(dot, ".sh") == 0 || strcmp(dot, ".bash") == 0) return VEX_LANG_SH;
             if (strcmp(dot, ".math") == 0 || strcmp(dot, ".tex") == 0) return VEX_LANG_MATH;
             if (strcmp(dot, ".vex") == 0) return VEX_LANG_VEX;
         }
     }
     if (!src || len == 0) return VEX_LANG_PY;
 
-    /* Heuristic content detection */
+    if (strncmp(src, "#!/bin/", 7) == 0 || strncmp(src, "#!/usr/bin/env bash", 19) == 0 ||
+        strncmp(src, "#!/usr/bin/env sh", 17) == 0 || strstr(src, "$((")) return VEX_LANG_SH;
+    if (strstr(src, "package main") || strstr(src, "fmt.Print") || strstr(src, ":=")) return VEX_LANG_GO;
+    if (strstr(src, "std::cout") || strstr(src, "<iostream>") || strstr(src, "using namespace std")) return VEX_LANG_CPP;
     if (strstr(src, "#include") || strstr(src, "printf(") || strstr(src, "int main(")) return VEX_LANG_C;
+    if (strstr(src, "System.out.print") || strstr(src, "public static void main")) return VEX_LANG_JAVA;
+    if (strstr(src, "Console.WriteLine") || strstr(src, "static int Main(")) return VEX_LANG_CSHARP;
+    if (strstr(src, "std.debug.print") || strstr(src, "@import(\"std\")") || strstr(src, "pub fn ")) return VEX_LANG_ZIG;
+    if (strstr(src, "fun main(") || strstr(src, "println(")) return VEX_LANG_KOTLIN;
     if (strstr(src, "println!(") || strstr(src, "fn main(") || strstr(src, "let mut ")) return VEX_LANG_RUST;
     if (strstr(src, "console.log") || strstr(src, "function ") || strstr(src, "=>")) return VEX_LANG_JS;
     if (strstr(src, "\\frac") || strstr(src, "\\sqrt") || strstr(src, "\\binom") || strstr(src, "\\boxed")) return VEX_LANG_MATH;
     if (strstr(src, "local ") || strstr(src, "elseif ") || strstr(src, "~=")) return VEX_LANG_LUA;
+    if (strstr(src, "puts ") || strstr(src, "elsif ")) return VEX_LANG_RUBY;
     if (strstr(src, "def ") || strstr(src, "elif ") || strstr(src, "range(") || strstr(src, "print(")) return VEX_LANG_PY;
     if (strchr(src, '{') && strchr(src, ';')) {
         if (strstr(src, "fn ")) return VEX_LANG_RUST;
@@ -104,13 +128,25 @@ static VexTokKind classify_ident(const char *s, uint32_t len, VexLang lang) {
     if (kw_eq(s, len, "not")) return TOK_KW_NOT;
     if (kw_eq(s, len, "print")) return TOK_KW_PRINT;
     if (kw_eq(s, len, "println")) return TOK_KW_PRINTLN;
-    if (lang == VEX_LANG_C) {
+    if (kw_eq(s, len, "puts")) return TOK_KW_PUTS;
+    if (kw_eq(s, len, "echo")) return TOK_KW_ECHO;
+    if (kw_eq(s, len, "func")) return TOK_KW_FUNC;
+    if (kw_eq(s, len, "fun")) return TOK_KW_FUN;
+    if (kw_eq(s, len, "val")) return TOK_KW_VAL;
+    if (kw_eq(s, len, "elsif")) return TOK_KW_ELSIF;
+    if (kw_eq(s, len, "import") || kw_eq(s, len, "from")) return TOK_KW_IMPORT;
+    if (kw_eq(s, len, "package")) return TOK_KW_PACKAGE;
+    if (kw_eq(s, len, "using")) return TOK_KW_USING;
+    if (kw_eq(s, len, "class")) return TOK_KW_CLASS;
+    if (lang == VEX_LANG_C || lang == VEX_LANG_CPP || lang == VEX_LANG_JAVA || lang == VEX_LANG_CSHARP) {
         if (kw_eq(s, len, "int") || kw_eq(s, len, "long") || kw_eq(s, len, "short") ||
             kw_eq(s, len, "char") || kw_eq(s, len, "float") || kw_eq(s, len, "double") ||
-            kw_eq(s, len, "bool") || kw_eq(s, len, "unsigned") || kw_eq(s, len, "signed") ||
-            kw_eq(s, len, "size_t") || kw_eq(s, len, "int64_t") || kw_eq(s, len, "uint64_t") ||
-            kw_eq(s, len, "int32_t") || kw_eq(s, len, "uint32_t") || kw_eq(s, len, "static") ||
-            kw_eq(s, len, "inline") || kw_eq(s, len, "auto")) {
+            kw_eq(s, len, "bool") || kw_eq(s, len, "boolean") || kw_eq(s, len, "unsigned") ||
+            kw_eq(s, len, "signed") || kw_eq(s, len, "size_t") || kw_eq(s, len, "int64_t") ||
+            kw_eq(s, len, "uint64_t") || kw_eq(s, len, "int32_t") || kw_eq(s, len, "uint32_t") ||
+            kw_eq(s, len, "static") || kw_eq(s, len, "inline") || kw_eq(s, len, "auto") ||
+            kw_eq(s, len, "public") || kw_eq(s, len, "private") || kw_eq(s, len, "String") ||
+            kw_eq(s, len, "string")) {
             return TOK_KW_TYPE;
         }
         if (kw_eq(s, len, "void")) return TOK_KW_VOID;
@@ -189,19 +225,19 @@ bool vex_lex(VexArena *a, const char *src, size_t len, VexLang lang, VexTokList 
         char c = src[i];
         if (c == ' ' || c == '\t' || c == '\r') { i++; continue; }
         if (c == '\n') {
-            if (lang == VEX_LANG_PY && bracket_depth == 0) {
+            if ((lang == VEX_LANG_PY || lang == VEX_LANG_RUBY || lang == VEX_LANG_SH || lang == VEX_LANG_GO) && bracket_depth == 0) {
                 if (out->count > 0 && out->tokens[out->count - 1].kind != TOK_NEWLINE &&
                     out->tokens[out->count - 1].kind != TOK_INDENT &&
                     out->tokens[out->count - 1].kind != TOK_DEDENT) {
                     push_tok(a, out, (VexTok){ .kind = TOK_NEWLINE, .line = line });
                 }
-                at_line_start = true;
+                if (lang == VEX_LANG_PY) at_line_start = true;
             }
             line++;
             i++;
             continue;
         }
-        /* Line continuation backslash in Python/C */
+        /* Line continuation backslash in Python/C/Shell */
         if (c == '\\' && i + 1 < len && (src[i + 1] == '\n' || (src[i + 1] == '\r' && i + 2 < len && src[i + 2] == '\n'))) {
             i += (src[i + 1] == '\r') ? 3 : 2;
             line++;
@@ -209,11 +245,11 @@ bool vex_lex(VexArena *a, const char *src, size_t len, VexLang lang, VexTokList 
         }
 
         /* Comments */
-        if (lang == VEX_LANG_PY && c == '#') {
+        if ((lang == VEX_LANG_PY || lang == VEX_LANG_RUBY || lang == VEX_LANG_SH) && c == '#') {
             while (i < len && src[i] != '\n') i++;
             continue;
         }
-        if ((lang == VEX_LANG_C || lang == VEX_LANG_VEX) && c == '#') {
+        if ((lang == VEX_LANG_C || lang == VEX_LANG_CPP || lang == VEX_LANG_VEX) && c == '#') {
             /* C preprocessor directive */
             size_t p = i + 1;
             while (p < len && (src[p] == ' ' || src[p] == '\t')) p++;
@@ -246,11 +282,11 @@ bool vex_lex(VexArena *a, const char *src, size_t len, VexLang lang, VexTokList 
             while (i < len && src[i] != '\n') i++;
             continue;
         }
-        if (lang != VEX_LANG_PY && lang != VEX_LANG_LUA && c == '/' && i + 1 < len && src[i + 1] == '/') {
+        if (lang != VEX_LANG_PY && lang != VEX_LANG_LUA && lang != VEX_LANG_RUBY && lang != VEX_LANG_SH && c == '/' && i + 1 < len && src[i + 1] == '/') {
             while (i < len && src[i] != '\n') i++;
             continue;
         }
-        if (lang != VEX_LANG_PY && lang != VEX_LANG_LUA && c == '/' && i + 1 < len && src[i + 1] == '*') {
+        if (lang != VEX_LANG_PY && lang != VEX_LANG_LUA && lang != VEX_LANG_RUBY && lang != VEX_LANG_SH && c == '/' && i + 1 < len && src[i + 1] == '*') {
             i += 2;
             while (i + 1 < len && !(src[i] == '*' && src[i + 1] == '/')) {
                 if (src[i] == '\n') line++;
@@ -376,15 +412,16 @@ bool vex_lex(VexArena *a, const char *src, size_t len, VexLang lang, VexTokList 
             continue;
         }
 
-        /* Identifiers & Keywords */
-        if (isalpha((unsigned char)c) || c == '_') {
+        /* Identifiers & Keywords (plus Zig @import / @builtin) */
+        if (isalpha((unsigned char)c) || c == '_' || (c == '@' && i + 1 < len && isalpha((unsigned char)src[i + 1]))) {
             size_t start = i;
+            if (c == '@') i++;
             while (i < len && (isalnum((unsigned char)src[i]) || src[i] == '_')) i++;
             uint32_t ilen = (uint32_t)(i - start);
 
             /* C #define constant substitution */
             bool macro_sub = false;
-            if (lang == VEX_LANG_C) {
+            if (lang == VEX_LANG_C || lang == VEX_LANG_CPP) {
                 for (int m = 0; m < nmacros; m++) {
                     if (strlen(macros[m].name) == ilen && memcmp(macros[m].name, src + start, ilen) == 0) {
                         push_tok(a, out, (VexTok){ .kind = TOK_INT, .start = src + start, .len = ilen, .line = line, .ival = macros[m].val });
@@ -441,6 +478,28 @@ bool vex_lex(VexArena *a, const char *src, size_t len, VexLang lang, VexTokList 
             if (p[0] == '=' && p[1] == '>') { push_tok(a, out, (VexTok){ .kind = TOK_FATARROW, .line = line }); i += 2; continue; }
             if (p[0] == '.' && p[1] == '.') { push_tok(a, out, (VexTok){ .kind = (lang == VEX_LANG_LUA ? TOK_CONCAT : TOK_DOTDOT), .line = line }); i += 2; continue; }
             if (p[0] == ':' && p[1] == ':') { push_tok(a, out, (VexTok){ .kind = TOK_COLONCOLON, .line = line }); i += 2; continue; }
+            if (p[0] == ':' && p[1] == '=') { push_tok(a, out, (VexTok){ .kind = TOK_COLONEQ, .line = line }); i += 2; continue; }
+        }
+
+        /* Shell $VAR / $((expr)) / ${VAR} */
+        if (lang == VEX_LANG_SH && c == '$') {
+            if (i + 2 < len && src[i + 1] == '(' && src[i + 2] == '(') {
+                push_tok(a, out, (VexTok){ .kind = TOK_LPAREN, .line = line });
+                i += 3;
+                continue;
+            }
+            i++;
+            if (i < len && src[i] == '{') i++;
+            size_t vs = i;
+            while (i < len && (isalnum((unsigned char)src[i]) || src[i] == '_')) i++;
+            push_tok(a, out, (VexTok){ .kind = TOK_IDENT, .start = src + vs, .len = (uint32_t)(i - vs), .line = line });
+            if (i < len && src[i] == '}') i++;
+            continue;
+        }
+        if (lang == VEX_LANG_SH && c == ')' && i + 1 < len && src[i + 1] == ')') {
+            push_tok(a, out, (VexTok){ .kind = TOK_RPAREN, .line = line });
+            i += 2;
+            continue;
         }
 
         /* Single char */

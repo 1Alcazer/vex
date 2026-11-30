@@ -180,8 +180,16 @@ static VexLang parse_lang_str(const char *s, const char *code) {
         if (strcmp(s, "py") == 0 || strcmp(s, "python") == 0) return VEX_LANG_PY;
         if (strcmp(s, "js") == 0 || strcmp(s, "ts") == 0 || strcmp(s, "javascript") == 0) return VEX_LANG_JS;
         if (strcmp(s, "c") == 0) return VEX_LANG_C;
+        if (strcmp(s, "cpp") == 0 || strcmp(s, "c++") == 0) return VEX_LANG_CPP;
         if (strcmp(s, "lua") == 0) return VEX_LANG_LUA;
         if (strcmp(s, "rs") == 0 || strcmp(s, "rust") == 0) return VEX_LANG_RUST;
+        if (strcmp(s, "go") == 0) return VEX_LANG_GO;
+        if (strcmp(s, "rb") == 0 || strcmp(s, "ruby") == 0) return VEX_LANG_RUBY;
+        if (strcmp(s, "java") == 0) return VEX_LANG_JAVA;
+        if (strcmp(s, "kt") == 0 || strcmp(s, "kotlin") == 0) return VEX_LANG_KOTLIN;
+        if (strcmp(s, "cs") == 0 || strcmp(s, "csharp") == 0) return VEX_LANG_CSHARP;
+        if (strcmp(s, "zig") == 0) return VEX_LANG_ZIG;
+        if (strcmp(s, "sh") == 0 || strcmp(s, "bash") == 0) return VEX_LANG_SH;
         if (strcmp(s, "math") == 0) return VEX_LANG_MATH;
     }
     return vex_detect_lang(NULL, code, code ? strlen(code) : 0);

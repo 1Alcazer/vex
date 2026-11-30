@@ -1,5 +1,5 @@
 /*
- * Vex AArch64 Assembly Fast-Path VM Dispatch Kernel
+ * Vex v2.0 AArch64 Direct-Threaded Assembly Fast-Path VM Dispatch Kernel
  *
  * int32_t vex_asm_run(
  *     uint64_t *code,     // x0 -> x19
@@ -18,13 +18,33 @@
  *   2 = Gas / step limit exhausted
  */
 
+.macro DISPATCH_NEXT
+    cmp w20, w21
+    b.hs .Ldone_halt
+    cmn x25, #1
+    b.eq 1f
+    cbz x25, .Lgas_out
+    sub x25, x25, #1
+1:
+    ldr x0, [x19, x20, lsl #3]
+    and w1, w0, #0xff
+    cmp w1, #50
+    b.hi .Lslow_op_refund
+    ubfx w2, w0, #8, #8
+    ubfx w3, w0, #16, #8
+    ubfx w4, w0, #24, #8
+    asr x5, x0, #32
+    ldrsw x6, [x28, x1, lsl #2]
+    add x6, x28, x6
+    br x6
+.endm
+
 .text
 .align 4
 .global vex_asm_run
 .type vex_asm_run, %function
 
 vex_asm_run:
-    /* Save callee-saved registers */
     stp x29, x30, [sp, #-96]!
     mov x29, sp
     stp x19, x20, [sp, #16]
@@ -44,35 +64,8 @@ vex_asm_run:
     mov x27, x7          /* out_pair */
     adr x28, .Ljump_tbl  /* jump table base */
 
-.Lloop:
-    cmp w20, w21
-    b.hs .Ldone_halt
+    DISPATCH_NEXT
 
-    /* Gas check: -1 (UINT64_MAX) means unlimited */
-    cmn x25, #1
-    b.eq .Lno_gas_dec
-    cbz x25, .Lgas_out
-    sub x25, x25, #1
-.Lno_gas_dec:
-
-    /* Fetch 64-bit instruction */
-    ldr x0, [x19, x20, lsl #3]
-
-    /* Decode fields */
-    and w1, w0, #0xff        /* op */
-    cmp w1, #50              /* > OP_HALT? */
-    b.hi .Lslow_op_refund
-    ubfx w2, w0, #8, #8      /* dst */
-    ubfx w3, w0, #16, #8     /* a */
-    ubfx w4, w0, #24, #8     /* b */
-    asr x5, x0, #32          /* imm32 sign-extended */
-
-    /* Dispatch via jump table (4 bytes per entry) */
-    ldrsw x6, [x28, x1, lsl #2]
-    add x6, x28, x6
-    br x6
-
-    /* Jump table storing 32-bit signed PC-relative offsets from .Ljump_tbl */
 .align 2
 .Ljump_tbl:
     .word .Lop_nop - .Ljump_tbl          /* 0: OP_NOP */
@@ -129,29 +122,29 @@ vex_asm_run:
 
 .Lop_nop:
     add w20, w20, #1
-    b .Lloop
+    DISPATCH_NEXT
 
 .Lop_loadi:
     str x5, [x22, x2, lsl #3]
-    mov w9, #2               /* VEX_TAG_INT */
+    mov w9, #2
     strb w9, [x23, x2]
     add w20, w20, #1
-    b .Lloop
+    DISPATCH_NEXT
 
 .Lop_load_bool:
     cmp w3, #0
     cset x9, ne
     str x9, [x22, x2, lsl #3]
-    mov w9, #1               /* VEX_TAG_BOOL */
+    mov w9, #1
     strb w9, [x23, x2]
     add w20, w20, #1
-    b .Lloop
+    DISPATCH_NEXT
 
 .Lop_load_none:
     str xzr, [x22, x2, lsl #3]
-    strb wzr, [x23, x2]      /* VEX_TAG_NONE */
+    strb wzr, [x23, x2]
     add w20, w20, #1
-    b .Lloop
+    DISPATCH_NEXT
 
 .Lop_mov:
     ldr x9, [x22, x3, lsl #3]
@@ -159,13 +152,13 @@ vex_asm_run:
     str x9, [x22, x2, lsl #3]
     strb w10, [x23, x2]
     add w20, w20, #1
-    b .Lloop
+    DISPATCH_NEXT
 
 .Lop_add:
     ldrb w9, [x23, x3]
     ldrb w10, [x23, x4]
     cmp w9, #2
-    b.ne .Lslow_op_refund
+    b.ne .Ladd_try_f64
     cmp w10, #2
     b.ne .Lslow_op_refund
     ldr x9, [x22, x3, lsl #3]
@@ -175,13 +168,26 @@ vex_asm_run:
     mov w11, #2
     strb w11, [x23, x2]
     add w20, w20, #1
-    b .Lloop
+    DISPATCH_NEXT
+.Ladd_try_f64:
+    cmp w9, #3
+    b.ne .Lslow_op_refund
+    cmp w10, #3
+    b.ne .Lslow_op_refund
+    ldr d0, [x22, x3, lsl #3]
+    ldr d1, [x22, x4, lsl #3]
+    fadd d0, d0, d1
+    str d0, [x22, x2, lsl #3]
+    mov w11, #3
+    strb w11, [x23, x2]
+    add w20, w20, #1
+    DISPATCH_NEXT
 
 .Lop_sub:
     ldrb w9, [x23, x3]
     ldrb w10, [x23, x4]
     cmp w9, #2
-    b.ne .Lslow_op_refund
+    b.ne .Lsub_try_f64
     cmp w10, #2
     b.ne .Lslow_op_refund
     ldr x9, [x22, x3, lsl #3]
@@ -191,13 +197,26 @@ vex_asm_run:
     mov w11, #2
     strb w11, [x23, x2]
     add w20, w20, #1
-    b .Lloop
+    DISPATCH_NEXT
+.Lsub_try_f64:
+    cmp w9, #3
+    b.ne .Lslow_op_refund
+    cmp w10, #3
+    b.ne .Lslow_op_refund
+    ldr d0, [x22, x3, lsl #3]
+    ldr d1, [x22, x4, lsl #3]
+    fsub d0, d0, d1
+    str d0, [x22, x2, lsl #3]
+    mov w11, #3
+    strb w11, [x23, x2]
+    add w20, w20, #1
+    DISPATCH_NEXT
 
 .Lop_mul:
     ldrb w9, [x23, x3]
     ldrb w10, [x23, x4]
     cmp w9, #2
-    b.ne .Lslow_op_refund
+    b.ne .Lmul_try_f64
     cmp w10, #2
     b.ne .Lslow_op_refund
     ldr x9, [x22, x3, lsl #3]
@@ -207,7 +226,20 @@ vex_asm_run:
     mov w11, #2
     strb w11, [x23, x2]
     add w20, w20, #1
-    b .Lloop
+    DISPATCH_NEXT
+.Lmul_try_f64:
+    cmp w9, #3
+    b.ne .Lslow_op_refund
+    cmp w10, #3
+    b.ne .Lslow_op_refund
+    ldr d0, [x22, x3, lsl #3]
+    ldr d1, [x22, x4, lsl #3]
+    fmul d0, d0, d1
+    str d0, [x22, x2, lsl #3]
+    mov w11, #3
+    strb w11, [x23, x2]
+    add w20, w20, #1
+    DISPATCH_NEXT
 
 .Lop_idiv:
     ldrb w9, [x23, x3]
@@ -220,13 +252,13 @@ vex_asm_run:
     ldr x10, [x22, x4, lsl #3]
     cbz x10, .Lslow_op_refund
     orr x11, x9, x10
-    tbnz x11, #63, .Lslow_op_refund /* handle negatives in C for exact floor/trunc */
+    tbnz x11, #63, .Lslow_op_refund
     udiv x9, x9, x10
     str x9, [x22, x2, lsl #3]
     mov w11, #2
     strb w11, [x23, x2]
     add w20, w20, #1
-    b .Lloop
+    DISPATCH_NEXT
 
 .Lop_mod:
     ldrb w9, [x23, x3]
@@ -246,7 +278,7 @@ vex_asm_run:
     mov w11, #2
     strb w11, [x23, x2]
     add w20, w20, #1
-    b .Lloop
+    DISPATCH_NEXT
 
 .Lop_addi:
     ldrb w9, [x23, x3]
@@ -258,7 +290,7 @@ vex_asm_run:
     mov w11, #2
     strb w11, [x23, x2]
     add w20, w20, #1
-    b .Lloop
+    DISPATCH_NEXT
 
 .Lop_subi:
     ldrb w9, [x23, x3]
@@ -270,7 +302,7 @@ vex_asm_run:
     mov w11, #2
     strb w11, [x23, x2]
     add w20, w20, #1
-    b .Lloop
+    DISPATCH_NEXT
 
 .Lop_neg:
     ldrb w9, [x23, x3]
@@ -282,7 +314,7 @@ vex_asm_run:
     mov w11, #2
     strb w11, [x23, x2]
     add w20, w20, #1
-    b .Lloop
+    DISPATCH_NEXT
 
 .Lop_not:
     ldrb w9, [x23, x3]
@@ -297,10 +329,10 @@ vex_asm_run:
     mov x9, #1
 .Lnot_store:
     str x9, [x22, x2, lsl #3]
-    mov w11, #1               /* VEX_TAG_BOOL */
+    mov w11, #1
     strb w11, [x23, x2]
     add w20, w20, #1
-    b .Lloop
+    DISPATCH_NEXT
 
 .Lop_bit_not:
     ldrb w9, [x23, x3]
@@ -312,7 +344,7 @@ vex_asm_run:
     mov w11, #2
     strb w11, [x23, x2]
     add w20, w20, #1
-    b .Lloop
+    DISPATCH_NEXT
 
 .Lop_bit_and:
     ldrb w9, [x23, x3]
@@ -328,7 +360,7 @@ vex_asm_run:
     mov w11, #2
     strb w11, [x23, x2]
     add w20, w20, #1
-    b .Lloop
+    DISPATCH_NEXT
 
 .Lop_bit_or:
     ldrb w9, [x23, x3]
@@ -344,7 +376,7 @@ vex_asm_run:
     mov w11, #2
     strb w11, [x23, x2]
     add w20, w20, #1
-    b .Lloop
+    DISPATCH_NEXT
 
 .Lop_bit_xor:
     ldrb w9, [x23, x3]
@@ -360,7 +392,7 @@ vex_asm_run:
     mov w11, #2
     strb w11, [x23, x2]
     add w20, w20, #1
-    b .Lloop
+    DISPATCH_NEXT
 
 .Lop_shl:
     ldrb w9, [x23, x3]
@@ -378,7 +410,7 @@ vex_asm_run:
     mov w11, #2
     strb w11, [x23, x2]
     add w20, w20, #1
-    b .Lloop
+    DISPATCH_NEXT
 
 .Lop_shr:
     ldrb w9, [x23, x3]
@@ -396,7 +428,7 @@ vex_asm_run:
     mov w11, #2
     strb w11, [x23, x2]
     add w20, w20, #1
-    b .Lloop
+    DISPATCH_NEXT
 
 .Lop_eq:
     ldrb w9, [x23, x3]
@@ -413,7 +445,7 @@ vex_asm_run:
     mov w11, #1
     strb w11, [x23, x2]
     add w20, w20, #1
-    b .Lloop
+    DISPATCH_NEXT
 
 .Lop_ne:
     ldrb w9, [x23, x3]
@@ -430,7 +462,7 @@ vex_asm_run:
     mov w11, #1
     strb w11, [x23, x2]
     add w20, w20, #1
-    b .Lloop
+    DISPATCH_NEXT
 
 .Lop_lt:
     ldrb w9, [x23, x3]
@@ -447,7 +479,7 @@ vex_asm_run:
     mov w11, #1
     strb w11, [x23, x2]
     add w20, w20, #1
-    b .Lloop
+    DISPATCH_NEXT
 
 .Lop_le:
     ldrb w9, [x23, x3]
@@ -464,7 +496,7 @@ vex_asm_run:
     mov w11, #1
     strb w11, [x23, x2]
     add w20, w20, #1
-    b .Lloop
+    DISPATCH_NEXT
 
 .Lop_gt:
     ldrb w9, [x23, x3]
@@ -481,7 +513,7 @@ vex_asm_run:
     mov w11, #1
     strb w11, [x23, x2]
     add w20, w20, #1
-    b .Lloop
+    DISPATCH_NEXT
 
 .Lop_ge:
     ldrb w9, [x23, x3]
@@ -498,7 +530,7 @@ vex_asm_run:
     mov w11, #1
     strb w11, [x23, x2]
     add w20, w20, #1
-    b .Lloop
+    DISPATCH_NEXT
 
 .Lop_lti:
     ldrb w9, [x23, x3]
@@ -511,22 +543,22 @@ vex_asm_run:
     mov w11, #1
     strb w11, [x23, x2]
     add w20, w20, #1
-    b .Lloop
+    DISPATCH_NEXT
 
 .Lop_jmp:
     add w20, w20, #1
     add w20, w20, w5
-    b .Lloop
+    DISPATCH_NEXT
 
 .Lop_jmp_if_false:
     ldrb w9, [x23, x2]
-    cbz w9, .Ljmp_taken      /* NONE is false */
+    cbz w9, .Ljmp_taken
     cmp w9, #2
     b.hi .Lslow_op_refund
     ldr x10, [x22, x2, lsl #3]
     cbz x10, .Ljmp_taken
     add w20, w20, #1
-    b .Lloop
+    DISPATCH_NEXT
 
 .Lop_jmp_if_true:
     ldrb w9, [x23, x2]
@@ -537,12 +569,12 @@ vex_asm_run:
     cbnz x10, .Ljmp_taken
 .Ljmp_not_taken:
     add w20, w20, #1
-    b .Lloop
+    DISPATCH_NEXT
 
 .Ljmp_taken:
     add w20, w20, #1
     add w20, w20, w5
-    b .Lloop
+    DISPATCH_NEXT
 
 .Lop_jmp_lt:
     ldrb w9, [x23, x2]
@@ -556,7 +588,7 @@ vex_asm_run:
     cmp x9, x10
     b.lt .Ljmp_taken
     add w20, w20, #1
-    b .Lloop
+    DISPATCH_NEXT
 
 .Lop_jmp_le:
     ldrb w9, [x23, x2]
@@ -570,7 +602,7 @@ vex_asm_run:
     cmp x9, x10
     b.le .Ljmp_taken
     add w20, w20, #1
-    b .Lloop
+    DISPATCH_NEXT
 
 .Lop_halt:
     str x25, [x24]

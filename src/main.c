@@ -18,11 +18,12 @@ static void print_help(void) {
         "  vex bench                                Run built-in speed & memory microbenchmarks\n"
         "\n"
         "Options:\n"
-        "  --lang auto|py|js|ts|c|lua|rs|math|vex   Force source language\n"
+        "  --lang auto|py|js|ts|c|cpp|lua|rs|go|rb|java|kt|cs|zig|sh|math|vex\n"
         "  --mode auto|interp|jit                   Execution backend (default: auto)\n"
         "  --mem <size>                             Arena limit e.g. 64K, 1M, 8M (default: 1M)\n"
         "  --steps <N>                              Deterministic VM step/gas limit (0=unlimited)\n"
         "  --no-asm                                 Use C VM loop instead of AArch64 asm kernel\n"
+        "  --fallback                               Fallback to system toolchain for external libs\n"
         "  --threads <N>                            Worker threads for 'vex rlvr' (default: 1)\n"
         "  --jit                                    Allow AArch64 JIT inside 'vex rlvr'\n"
         "  --order-insensitive                      Order-insensitive tuple check for verify-math\n"
@@ -40,8 +41,16 @@ static VexLang parse_lang(const char *s) {
     if (strcmp(s, "py") == 0 || strcmp(s, "python") == 0) return VEX_LANG_PY;
     if (strcmp(s, "js") == 0 || strcmp(s, "ts") == 0 || strcmp(s, "javascript") == 0) return VEX_LANG_JS;
     if (strcmp(s, "c") == 0) return VEX_LANG_C;
+    if (strcmp(s, "cpp") == 0 || strcmp(s, "c++") == 0 || strcmp(s, "cc") == 0) return VEX_LANG_CPP;
     if (strcmp(s, "lua") == 0) return VEX_LANG_LUA;
     if (strcmp(s, "rs") == 0 || strcmp(s, "rust") == 0) return VEX_LANG_RUST;
+    if (strcmp(s, "go") == 0 || strcmp(s, "golang") == 0) return VEX_LANG_GO;
+    if (strcmp(s, "rb") == 0 || strcmp(s, "ruby") == 0) return VEX_LANG_RUBY;
+    if (strcmp(s, "java") == 0) return VEX_LANG_JAVA;
+    if (strcmp(s, "kt") == 0 || strcmp(s, "kotlin") == 0) return VEX_LANG_KOTLIN;
+    if (strcmp(s, "cs") == 0 || strcmp(s, "csharp") == 0) return VEX_LANG_CSHARP;
+    if (strcmp(s, "zig") == 0) return VEX_LANG_ZIG;
+    if (strcmp(s, "sh") == 0 || strcmp(s, "bash") == 0) return VEX_LANG_SH;
     if (strcmp(s, "math") == 0 || strcmp(s, "tex") == 0) return VEX_LANG_MATH;
     if (strcmp(s, "vex") == 0) return VEX_LANG_VEX;
     return VEX_LANG_AUTO;
@@ -195,6 +204,7 @@ int main(int argc, char **argv) {
         else if (strcmp(a, "--threads") == 0 && i + 1 < argc) threads = atoi(argv[++i]);
         else if (strncmp(a, "--threads=", 10) == 0) threads = atoi(a + 10);
         else if (strcmp(a, "--no-asm") == 0) opts.use_asm_vm = false;
+        else if (strcmp(a, "--fallback") == 0) opts.allow_fallback = true;
         else if (strcmp(a, "--jit") == 0) rlvr_jit = true;
         else if (strcmp(a, "--stats") == 0) show_stats = true;
         else if (strcmp(a, "--order-insensitive") == 0) order_insensitive = true;

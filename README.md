@@ -1,28 +1,62 @@
-# Vex — Ultra-Lightweight 2-in-1 AArch64 Compiler/Interpreter & RLVR Engine
+# Vex v2.0 — Ultra-Lightweight Universal 2-in-1 Compiler/Interpreter & RLVR Engine
 
-**Vex** is a tiny (~194 KB), zero-dependency polyglot **2-in-1 compiler & interpreter** built in C and **hand-written AArch64 assembly** (`src/vm_arm64.S`), featuring:
+**Vex** is a tiny (**232.5 KB**), zero-dependency polyglot **2-in-1 compiler & interpreter** written in C and **hand-tuned direct-threaded AArch64 assembly** (`src/vm_arm64.S`), engineered for minimal RAM/storage, instant cold-start compilation, and massive RLVR (Reinforcement Learning with Verifiable Rewards) throughput.
 
-- **AArch64 Assembly Fast-Path VM (`--mode=interp`)**: Keeps IP, register file, tag array, jump table, and deterministic gas/step counter pinned in ARM64 callee-saved hardware registers (`x19`–`x28`).
-- **Single-Pass Native AArch64 JIT (`--mode=jit`)**: Emits raw ARM64 machine code in microseconds into W^X `mmap` pages (`PROT_WRITE` -> `__builtin___clear_cache` -> `PROT_EXEC`) with zero LLVM overhead.
-- **Standalone Tiny ELF64 AOT Emitter (`vex build`)**: Compiles programs directly into standalone static Linux/Android AArch64 ELF64 binaries (from ~680 bytes) with raw `svc #0` syscalls and zero external linker.
-- **Polyglot Built-in Frontends**: Compiles Python-subset (`py`), JavaScript/TypeScript-subset (`js`/`ts`), C-subset (`c`), Lua-subset (`lua`), Rust-subset (`rs`), and Math/LaTeX (`math`) into a unified 64-bit register bytecode.
-- **High-Throughput RLVR Engine (Math & Code)**: Built specifically for post-training / GRPO / PPO verifiable rewards with sub-millisecond `mmap` arena resets, deterministic step/memory sandboxing, multi-threaded JSONL streaming (`vex rlvr`), and zero-copy Python `ctypes` bindings (`bindings/vex_rlvr.py`).
+---
 
-## Measured Benchmarks (ARM64 Android 14, single device)
+## Core Architecture & Feats
 
-- **Binary Footprint**: `vex` = `198,192 B` (`193.5 KB`), `libvex.so` = `195,792 B` (`191.2 KB`)
-- **Peak Arena RAM (10M loop)**: `31,856 B` (`~31 KB`)
-- **10M-iteration Python sum loop (wall-clock)**:
-  - `vex --mode=jit`: **12.46 ms** (compile: `0.039 ms`, ~108x faster than `python3`)
-  - `vex --mode=interp` (AArch64 asm VM): **135.68 ms** (~10x faster than `python3`)
-  - `python3`: **1,353.22 ms**
-- **RLVR Throughput**:
-  - Core C Exact Math/LaTeX Verifier: **468,112 verifications/sec**
-  - Python FFI (`vex_rlvr.verify_math`): **168,094 rollouts/sec**
-  - Python FFI (`vex_rlvr.verify_code`, compile + execute + assert): **128,512 rollouts/sec**
-  - 4-thread JSONL CLI (`vex rlvr --threads 4`, mixed math+code): **55,920 rollouts/sec**
+1. **Direct-Threaded AArch64 Assembly VM (`--mode=interp`)**:
+   - Keeps IP, register file, tag array, PIC jump table, and deterministic gas/step counter pinned in ARM64 callee-saved registers (`x19`–`x28`), with inline `DISPATCH_NEXT` per opcode and native `fadd`/`fsub`/`fmul` fast-paths.
+2. **Single-Pass Native AArch64 JIT (`--mode=jit`)**:
+   - Leaf-function zero-frame optimization (zero stack prologue/epilogue when leaf and `<= 6` regs), minimal callee-save frames, compare+branch fusion (`CMP` + `B.cond`), direct `BL` recursion, and native IEEE-754 Float64 (`FADD`/`FSUB`/`FMUL`/`FDIV`/`FCMP`/`SCVTF`) codegen into W^X `mmap` pages.
+3. **Standalone Static ELF64 AOT Emitter (`vex build`)**:
+   - Emits standalone Linux/Android ARM64 ELF64 executables (**680 bytes** for `fib(20)` + print!) using raw `svc #0` syscalls (`write`, `exit_group`) with zero external linker.
+4. **Universal Multi-Language Frontends (14 Languages + Toolchain Fallback)**:
+   - **Built-in Native Compiler/VM/JIT** (zero subprocesses): **Python (`py`)**, **JavaScript/TypeScript (`js`/`ts`)**, **C (`c`)**, **C++ (`cpp`)**, **Rust (`rs`)**, **Lua (`lua`)**, **Go (`go`)**, **Ruby (`rb`)**, **Java (`java`)**, **Kotlin (`kt`)**, **C# (`cs`)**, **Zig (`zig`)**, **Shell/Bash (`sh`)**, and **Math/LaTeX (`math`)**.
+   - **Rich Built-in Stdlib**: String/array methods (`.split`, `.join`, `.strip`, `.upper`, `.lower`, `.replace`, `.find`, `.startswith`, `.endswith`, `.sort`, `.reverse`), slicing (`arr[a:b]`), membership (`in`/`not in`), higher-order functions (`map`, `filter`, `reduce`, `sorted`, `reversed`, `enumerate`, `zip`, `any`, `all`), and built-in **`numpy`-lite** vector/matrix ops (`np.array`, `np.zeros`, `np.ones`, `np.arange`, `np.linspace`, `np.dot`, `np.mean`, `np.std`, `np.argmax`, `np.argmin`, `np.matmul`).
+   - **Seamless Ecosystem Fallback (`--fallback`)**: Optional bridge to system toolchains (`python3`, `clang`, `clang++`, `rustc`, `zig`, `bash`) when a script uses full external libraries outside the native subset.
+5. **High-Throughput RLVR Engine (Math & Code)**:
+   - Sub-microsecond `vex_arena_reset()` between rollouts, deterministic `--steps` gas trapping, arbitrary-precision `BigInt`/`BigRat` + LaTeX verifier (`\boxed`, `\frac`, `\binom`, `\sum`, `\prod`, factorials, symbolic multi-point probing), 4-thread JSONL streaming (`vex rlvr`), and single-call batch Python `ctypes` FFI (`bindings/vex_rlvr.py`).
 
-## Build & Test
+---
+
+## Measured Head-to-Head Benchmarks (ARM64 Android 14)
+
+All numbers below are live measurements from `python3 bench/compare.py` and `./build/vex bench` using a minimal C `wait4` harness for true child RSS.
+
+### 1. Footprint, AOT Binary Size & Compiler Peak RSS (`fib(20)` w/ print)
+
+| Compiler / Tool | Executable Size | Compile Time | Compiler Peak RSS |
+|---|---|---|---|
+| **`vex build` (v2.0)** | **680 B** | **9.56 ms** | **4,048 KB (4.0 MB)** |
+| `clang 21 -O2 -s` | 4,496 B (6.6x) | 247.55 ms (25.9x) | 71,728 KB (17.7x) |
+| `rustc 1.100 -O` | 338,312 B (497x) | 293.99 ms (30.8x) | 127,068 KB (31.4x) |
+| `zig 0.17 ReleaseFast` | 201,032 B (295x) | 6,438.73 ms (673x) | 198,400 KB (49.0x) |
+
+*Self footprint:* `build/vex` = **238,040 B (232.5 KB)**, `build/libvex.so` = **235,304 B (229.8 KB)**.
+
+### 2. Cold Compile+Run Latency & Execution Speed
+
+| Workload | `vex --mode=jit` | `vex --mode=interp` | `clang -O2` (total) | `rustc -O` (total) | `python3 3.14` | `bash 5.3` |
+|---|---|---|---|---|---|---|
+| **10M sum loop** | **13.77 ms** (3.8 MB RSS) | **80.11 ms** (3.8 MB RSS) | 255.99 ms | 311.89 ms | 905.47 ms (11.4 MB) | — |
+| **Recursive `fib(34)`** | **56.83 ms** (compile `44.7 us`, 40.5 KB arena) | — | 272.22 ms | — | 1,192.12 ms | — |
+| **Shell 50k loop** | **10.46 ms** (3.9 MB RSS) | — | — | — | — | 256.94 ms |
+
+### 3. RLVR Verifier Throughput
+
+| Method | Measured Throughput | Notes |
+|---|---|---|
+| C core math verifier (`./build/vex bench`) | **553,587 rollouts/sec** | 10,000 exact LaTeX/rational checks in 18.06 ms |
+| Python Batch FFI Math (`verify_math_batch`) | **263,162 rollouts/sec** | 20,000 checks in 76.00 ms |
+| Python Batch FFI Code (`verify_code_batch`) | **185,278 rollouts/sec** | 5,000 compile+run+assert checks in 26.99 ms |
+| 4-Thread JSONL CLI (`vex rlvr --threads 4`) | **135,683 rollouts/sec** | 8,000 mixed math+code in 58.96 ms, 4.5 MB RSS |
+| Baseline `python3` subprocess | 25 rollouts/sec | 20 rollouts in 801.68 ms (~5,427x slower than CLI) |
+
+---
+
+## Build, Test & Usage
 
 ```bash
 make
@@ -31,41 +65,16 @@ python3 bench/compare.py
 ./build/vex bench
 ```
 
-## Quick Usage
-
 ```bash
-# Run any supported language (auto-detected)
-./build/vex script.py
-./build/vex eval "def fib(n): return n if n<=1 else fib(n-1)+fib(n-2)\nprint(fib(30))" --lang py --mode jit --stats
+# Polyglot execution (auto-detects py, js/ts, c, cpp, lua, rs, go, rb, java, kt, cs, zig, sh, math)
+./build/vex eval 'def sq(x) return x*x end; puts sq(7)' --lang rb
+./build/vex eval 'package main; import "fmt"; func main() { fmt.Println(40+2) }' --lang go
+./build/vex script.py --mode=jit --stats
 
-# Compile AOT to a tiny standalone ARM64 ELF64 executable
+# Standalone 680-byte AOT ARM64 ELF64 binary
 ./build/vex build prog.c -o prog && ./prog
 
-# RLVR Math / LaTeX equivalence verification (exact BigInt/BigRat + symbolic multi-point)
+# RLVR Math & Code Batch Verification
 ./build/vex verify-math '\boxed{\frac{6}{8} + \frac{1}{4}}' '1'
-./build/vex verify-math '(x+1)^2' 'x^2 + 2x + 1'
-
-# RLVR Multi-threaded JSONL rollout verifier
-./build/vex rlvr --threads 4 --steps 1000000 < rollouts.jsonl
+./build/vex rlvr --threads 4 --steps 100000 < rollouts.jsonl
 ```
-
-## Python RLVR Integration (GRPO / PPO / TRL)
-
-```python
-from bindings.vex_rlvr import verify_math, verify_code
-
-r_math = verify_math(r"\boxed{\binom{50}{25}}", "126410606437752")
-r_code = verify_code("def solve(n): return n*(n+1)//2", "assert solve(100) == 5050", lang="py")
-```
-
-## Architecture
-
-- `include/vex_opcodes.h` — 64-bit fixed-width register bytecode (`op:8 | dst:8 | a:8 | b:8 | imm32:32`)
-- `include/vex.h` — Split value+tag register file (`uint64_t[]` + `uint8_t[]`), Arena, BigInt/BigRat, VM, JIT, ELF, RLVR APIs
-- `src/vm_arm64.S` — Hand-written AArch64 PIC assembly VM fast-path dispatch kernel
-- `src/jit_arm64.c` — Direct AArch64 machine code JIT with W^X `mprotect` and callee-saved register pinning (`x20`–`x27`)
-- `src/elf_arm64.c` — Standalone static AArch64 ELF64 binary emitter using Linux `svc #0` syscalls
-- `src/arena.c`, `src/bigint.c`, `src/vm.c` — Arena allocator, arbitrary-precision BigInt/BigRat, VM slow-paths & builtins
-- `src/lexer.c`, `src/compiler.c` — Single-pass polyglot lexer & register-allocating compiler (`py`, `js`/`ts`, `c`, `lua`, `rs`, `math`)
-- `src/math_rlvr.c`, `src/rlvr.c`, `src/vex_exec.c` — Exact math/LaTeX verifier, multi-threaded JSONL RLVR runner, FFI exports
-- `bindings/vex_rlvr.py` — Zero-dependency Python `ctypes` bindings

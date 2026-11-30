@@ -32,6 +32,26 @@ def _load_lib() -> ctypes.CDLL:
         ctypes.c_int,
     ]
     lib.vex_ffi_verify_code.restype = ctypes.c_double
+
+    lib.vex_ffi_verify_math_batch.argtypes = [
+        ctypes.POINTER(ctypes.c_char_p),
+        ctypes.POINTER(ctypes.c_char_p),
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_double),
+    ]
+    lib.vex_ffi_verify_math_batch.restype = ctypes.c_int
+
+    lib.vex_ffi_verify_code_batch.argtypes = [
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_char_p),
+        ctypes.POINTER(ctypes.c_char_p),
+        ctypes.c_int,
+        ctypes.c_uint64,
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_double),
+    ]
+    lib.vex_ffi_verify_code_batch.restype = ctypes.c_int
     return lib
 
 
@@ -80,11 +100,18 @@ def verify_code(
 def verify_math_batch(
     preds: Iterable[str], truths: Iterable[str], order_insensitive: bool = False
 ) -> List[float]:
-    """Verify a batch of (pred, truth) math pairs in-process."""
+    """Verify a batch of (pred, truth) math pairs in a single C FFI call."""
     lib = _get_lib()
-    fn = lib.vex_ffi_verify_math
-    oi = 1 if order_insensitive else 0
-    return [float(fn(p.encode("utf-8"), t.encode("utf-8"), oi)) for p, t in zip(preds, truths)]
+    p_list = [p.encode("utf-8") for p in preds]
+    t_list = [t.encode("utf-8") for t in truths]
+    n = min(len(p_list), len(t_list))
+    if n == 0:
+        return []
+    p_arr = (ctypes.c_char_p * n)(*p_list[:n])
+    t_arr = (ctypes.c_char_p * n)(*t_list[:n])
+    out = (ctypes.c_double * n)()
+    lib.vex_ffi_verify_math_batch(p_arr, t_arr, n, 1 if order_insensitive else 0, out)
+    return [out[i] for i in range(n)]
 
 
 def verify_code_batch(
@@ -94,13 +121,26 @@ def verify_code_batch(
     step_limit: int = 10_000_000,
     use_jit: bool = False,
 ) -> List[float]:
-    """Verify a batch of (code, tests) pairs in-process."""
+    """Verify a batch of (code, tests) pairs in a single C FFI call."""
     lib = _get_lib()
-    fn = lib.vex_ffi_verify_code
-    lb = lang.encode("utf-8")
-    sl = ctypes.c_uint64(step_limit)
-    jit = 1 if use_jit else 0
-    return [float(fn(lb, c.encode("utf-8"), t.encode("utf-8"), sl, jit)) for c, t in zip(codes, tests_list)]
+    c_list = [c.encode("utf-8") for c in codes]
+    t_list = [t.encode("utf-8") for t in tests_list]
+    n = min(len(c_list), len(t_list))
+    if n == 0:
+        return []
+    c_arr = (ctypes.c_char_p * n)(*c_list[:n])
+    t_arr = (ctypes.c_char_p * n)(*t_list[:n])
+    out = (ctypes.c_double * n)()
+    lib.vex_ffi_verify_code_batch(
+        lang.encode("utf-8"),
+        c_arr,
+        t_arr,
+        n,
+        ctypes.c_uint64(step_limit),
+        1 if use_jit else 0,
+        out,
+    )
+    return [out[i] for i in range(n)]
 
 
 if __name__ == "__main__":
